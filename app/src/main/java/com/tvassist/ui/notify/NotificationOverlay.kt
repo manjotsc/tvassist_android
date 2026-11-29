@@ -357,13 +357,11 @@ private fun NotificationCard(
                     }
                     if (n.message.isNotBlank()) {
                         Text(
-                            // Collapse runs of whitespace so a double space / stray newline doesn't
-                            // leave a leading gap when the line wraps.
-                            n.message.replace(Regex("\\s+"), " ").trim(),
+                            formatNotificationMessage(n.message),
                             color = n.messageColor.toColorOrNull() ?: if (n.title.isBlank()) NotifColors.text else NotifColors.subText,
                             fontSize = (14 * sizeScale).sp,
                             lineHeight = (18 * sizeScale).sp,
-                            maxLines = 3,
+                            maxLines = 8, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -499,3 +497,10 @@ private fun IconBubble(spec: String, tint: Color, bg: Color, sizeDp: Int, reposi
 
 /** Behind a notification's video: solid, so a stream that has not started (or died) never shows the TV through the card. */
 private val MEDIA_BACKGROUND = Color(0xFF0B0E12)
+
+/**
+ * Collapses runs of spaces / tabs so a double space doesn't leave a gap when the line wraps,
+ * but keeps line breaks so a multi-line message renders as sent.
+ */
+internal fun formatNotificationMessage(raw: String): String =
+    raw.replace(Regex("[ \\t]+"), " ").replace(Regex(" ?\\r?\\n ?"), "\n").trim()
