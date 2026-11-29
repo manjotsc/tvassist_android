@@ -47,7 +47,7 @@
     {
       "area": "Notifications",
       "slug": "notifications",
-      "classes": ["NotificationServerTest", "NotificationStoreTimingTest", "TtsUrlTest"]
+      "classes": ["NotificationServerTest", "NotificationStoreTimingTest", "NotificationMessageFormatTest", "TtsUrlTest"]
     },
     {
       "area": "Cameras & video",
