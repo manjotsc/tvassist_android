@@ -1,15 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- MapLibre's manifest adds both location permissions for its location component, which this
+         app never turns on: the maps show where Home Assistant says people are, not the TV. Without
+         this they ship anyway, and also make Android treat location hardware as required. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" tools:node="remove" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Backup/restore to Download or USB. Android 11+ uses "All files access"
-         (MANAGE_EXTERNAL_STORAGE); Android 10 and below use legacy external storage. -->
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- Backup/restore to Download or USB on Android 9 and below (legacy external storage).
+         Android 10+ writes through MediaStore and needs no permission. MANAGE_EXTERNAL_STORAGE
+         ("All files access") was declared here until 2026-12-02 without anything needing it. -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
@@ -56,6 +62,23 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Opens/closes/toggles the sidebar for launchers and key mappers, issue #8. Never draws:
+             NoDisplay, and it finishes in onCreate. Exported on purpose; see SidebarActivity. -->
+        <activity
+            android:name=".overlay.SidebarActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="com.tvassist.action.TOGGLE_SIDEBAR" />
+                <action android:name="com.tvassist.action.OPEN_SIDEBAR" />
+                <action android:name="com.tvassist.action.CLOSE_SIDEBAR" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
 
