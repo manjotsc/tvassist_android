@@ -365,6 +365,13 @@ class OverlayService : Service() {
         fun show(context: Context) = send(context, ACTION_SHOW)
         fun hide(context: Context) = send(context, ACTION_HIDE)
 
+        /** "open", "close" or anything else for toggle — the words `/sidebar` and [SidebarActivity] take. */
+        fun command(context: Context, action: String) = when (action) {
+            "open" -> show(context)
+            "close" -> hide(context)
+            else -> toggle(context)
+        }
+
         /** Opens the Assist card with the mic live (the mic trigger key). */
         fun assist(context: Context) = send(context, ACTION_ASSIST)
 
