@@ -52,7 +52,7 @@ internal fun BackupPage(viewModel: ConnectionViewModel, onBack: () -> Unit) {
     var selectedPath by remember { mutableStateOf<String?>(null) }
     var confirmingRestore by remember { mutableStateOf(false) }
     // Re-checked on each recomposition (after returning from the grant screen).
-    val hasAccess = viewModel.hasAllFilesAccess()
+    val hasAccess = viewModel.hasStorageAccess()
 
     // (Re)load the backup list on entry and whenever the location (or granted access) changes.
     LaunchedEffect(location, hasAccess) {
@@ -117,40 +117,16 @@ internal fun BackupPage(viewModel: ConnectionViewModel, onBack: () -> Unit) {
         }
         Spacer(Modifier.height(6.dp))
 
+        // Only Android 9 and below get here (BackupLocation.needsAllFiles); 10+ writes through MediaStore.
         if (location.needsAllFiles && !hasAccess) {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                Text(
-                    "Download/USB needs \"All files access\". Grant it once, then come back.",
-                    color = Color(0xFFFFC107), fontSize = 13.sp,
-                )
-                Spacer(Modifier.height(8.dp))
-                AccentButton("Grant file access", {
-                    val pkg = android.net.Uri.parse("package:com.tvassist")
-                    val intents = listOf(
-                        android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkg),
-                        android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
-                        android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg),
-                    )
-                    val opened = intents.any { intent ->
-                        runCatching {
-                            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                            context.startActivity(intent); true
-                        }.getOrDefault(false)
-                    }
-                    if (!opened) {
-                        viewModel.showMessage("This TV has no All-files-access screen. Grant via adb:  adb shell appops set com.tvassist MANAGE_EXTERNAL_STORAGE allow")
-                    }
-                })
-            } else {
-                Text(
-                    "Download/USB needs storage access. Grant it once, then come back.",
-                    color = Color(0xFFFFC107), fontSize = 13.sp,
-                )
-                Spacer(Modifier.height(8.dp))
-                AccentButton("Grant storage access", {
-                    storagePermLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                })
-            }
+            Text(
+                "Download/USB needs storage access. Grant it once, then come back.",
+                color = Color(0xFFFFC107), fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            AccentButton("Grant storage access", {
+                storagePermLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            })
         } else {
             AccentButton(
                 "Back up now",
