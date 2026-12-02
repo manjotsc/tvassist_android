@@ -22,6 +22,8 @@ class SettingsBackupSerializationTest {
             mapStyle = "dark",
             collectLogs = false,
             persistLogs = true,
+            volumeHoldFix = true,
+            volumeHoldFixSeconds = 15,
         )
         val encoded = json.encodeToString(SettingsBackup.serializer(), original)
         val decoded = json.decodeFromString(SettingsBackup.serializer(), encoded)
@@ -41,5 +43,8 @@ class SettingsBackupSerializationTest {
         // Logs: collected by default, in memory only.
         assertEquals(true, decoded.collectLogs)
         assertEquals(false, decoded.persistLogs)
+        // Volume hold fix (#6): off, with the 10 s pause it uses once turned on.
+        assertEquals(false, decoded.volumeHoldFix)
+        assertEquals(DEFAULT_VOLUME_HOLD_FIX_SECONDS, decoded.volumeHoldFixSeconds)
     }
 }
