@@ -1,14 +1,21 @@
 package com.tvassist.keymap
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
 import com.tvassist.BuildConfig
 import android.view.accessibility.AccessibilityEvent
+import androidx.core.content.ContextCompat
 import com.tvassist.TvAssistApp
+import com.tvassist.data.logs.DiagLog
+import com.tvassist.data.settings.DEFAULT_VOLUME_HOLD_FIX_SECONDS
 import com.tvassist.overlay.OverlayService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +47,16 @@ class KeyCaptureService : AccessibilityService() {
     @Volatile
     private var micKeyCode: Int = 0
 
+    /** [com.tvassist.data.settings.Settings.volumeHoldFix]. */
+    @Volatile
+    private var volumeHoldFix = false
+
+    @Volatile
+    private var pauseMs = DEFAULT_VOLUME_HOLD_FIX_SECONDS * 1000L
+
+    /** True while key filtering is switched off so a held volume button can repeat. */
+    private var filteringPaused = false
+
     private var lastUpTime = 0L
     private var longPressFired = false
 
@@ -49,6 +66,30 @@ class KeyCaptureService : AccessibilityService() {
     }
     private val singlePressRunnable = Runnable {
         OverlayService.toggle(this)
+    }
+    private val resumeFilteringRunnable = Runnable { setKeyFiltering(true) }
+
+    /**
+     * Issue #6: while this service filters key events, a held button does not repeat. The remote
+     * sends one down and one up per hold (read off `getevent` on the VH21: a single DOWN held 4.2 s,
+     * nothing between), so every repeat is synthesised by Android's input dispatcher — and those
+     * never arrive while a filter is installed. On TVs that handle volume in the window manager the
+     * volume keys do not reach [onKeyEvent] at all, so the volume change itself is the only signal.
+     * By then the current hold's repeats are already lost; what pausing buys is that the *next* hold
+     * repeats. That is the trade the setting describes.
+     */
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (!volumeHoldFix || intent == null) return
+            val prev = intent.getIntExtra(EXTRA_PREV, -1)
+            val value = intent.getIntExtra(EXTRA_VALUE, -1)
+            DiagLog.i(TAG, "volume changed: stream=${intent.getIntExtra(EXTRA_STREAM, -1)} $prev→$value")
+            // Releasing a volume button sends one more broadcast (seen on the VH21 as a re-armed pause
+            // right after each key-up), and it moved nothing. Starting a pause on it put a Guide
+            // press that came after the volume inside the window, so it opened the TV's guide.
+            if (!volumeChangeStartsPause(prev, value)) return
+            pauseKeyFiltering()
+        }
     }
 
     override fun onServiceConnected() {
@@ -64,6 +105,29 @@ class KeyCaptureService : AccessibilityService() {
                 .map { it.micKeyCode }
                 .collect { code -> micKeyCode = code }
         }
+        scope.launch {
+            app.settingsStore.settings
+                .map { it.volumeHoldFixSeconds }
+                .collect { s -> pauseMs = volumePauseMs(s) }
+        }
+        scope.launch {
+            app.settingsStore.settings
+                .map { it.volumeHoldFix }
+                .collect { on ->
+                    volumeHoldFix = on
+                    // Turned off mid-pause: give the trigger key back now, not when the pause ends.
+                    if (!on) {
+                        handler.removeCallbacks(resumeFilteringRunnable)
+                        setKeyFiltering(true)
+                    }
+                }
+        }
+        // Exported because the sender is the system's AudioService and this is not a broadcast
+        // the platform protects on every version. The worst a spoofed one can do is pause key
+        // capture for a few seconds, and only with the setting on.
+        ContextCompat.registerReceiver(
+            this, volumeReceiver, IntentFilter(VOLUME_CHANGED_ACTION), ContextCompat.RECEIVER_EXPORTED,
+        )
     }
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
@@ -79,6 +143,14 @@ class KeyCaptureService : AccessibilityService() {
                     "trigger=$triggerKeyCode mic=$micKeyCode",
             )
         }
+        // Where volume keys do reach us, react on the key-down rather than waiting for the volume to
+        // change — and never consume them, so the TV still adjusts. A volume key bound as the
+        // trigger or mic key is the user's choice and falls through to be handled as one.
+        if (isVolumeKey(event.keyCode) && event.keyCode != triggerKeyCode && event.keyCode != micKeyCode) {
+            if (volumeHoldFix && event.action == KeyEvent.ACTION_DOWN) pauseKeyFiltering()
+            return false
+        }
+
         // Interactive-notification control (keys mode): while an interactive notification is showing,
         // OK enlarges it (fullscreen camera) and BACK dismisses/collapses it. Other keys pass through.
         if (handleInteractiveKey(event)) return true
@@ -170,12 +242,44 @@ class KeyCaptureService : AccessibilityService() {
         }
     }
 
+    /** Stop filtering keys for [pauseMs] after the last volume change. */
+    private fun pauseKeyFiltering() {
+        handler.removeCallbacks(resumeFilteringRunnable)
+        setKeyFiltering(false)
+        handler.postDelayed(resumeFilteringRunnable, pauseMs)
+    }
+
+    private fun setKeyFiltering(enabled: Boolean) {
+        if (filteringPaused == !enabled) return
+        val info = serviceInfo ?: return
+        info.flags = if (enabled) {
+            info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+        } else {
+            info.flags and AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS.inv()
+        }
+        serviceInfo = info
+        filteringPaused = !enabled
+        if (!enabled) {
+            // A trigger press in flight would never see its UP, and its long press would fire.
+            handler.removeCallbacks(longPressRunnable)
+            longPressFired = false
+        }
+        // Detailed logging, not debug-only: whether the pause happened, and when, is the first thing
+        // to ask of a report from a TV we cannot reach.
+        DiagLog.i(TAG, "key filtering ${if (enabled) "resumed" else "paused"}")
+    }
+
+    private fun isVolumeKey(code: Int): Boolean =
+        code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN ||
+            code == KeyEvent.KEYCODE_VOLUME_MUTE
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) { /* unused */ }
 
     override fun onInterrupt() {}
 
     override fun onUnbind(intent: Intent?): Boolean {
         isRunning = false
+        runCatching { unregisterReceiver(volumeReceiver) }
         handler.removeCallbacksAndMessages(null)
         scope.cancel()
         return super.onUnbind(intent)
@@ -186,6 +290,13 @@ class KeyCaptureService : AccessibilityService() {
         const val DEFAULT_TRIGGER = KeyEvent.KEYCODE_MENU
         private const val LONG_PRESS_MS = 600L
         private const val DOUBLE_TAP_MS = 300L
+
+        /** AudioService's hidden broadcast, sent on every stream volume change. */
+        private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
+        private const val EXTRA_STREAM = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+        private const val EXTRA_VALUE = "android.media.EXTRA_VOLUME_STREAM_VALUE"
+        private const val EXTRA_PREV = "android.media.EXTRA_PREV_VOLUME_STREAM_VALUE"
+        private const val TAG = "KeyCaptureService"
 
         @Volatile
         var isRunning: Boolean = false
