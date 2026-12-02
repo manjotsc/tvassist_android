@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,7 +32,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -47,10 +50,15 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,21 +86,127 @@ private fun widthForSize(size: String): Int = when (size.lowercase()) {
     else -> 380
 }
 
-/** True if [url] is a live stream (rtsp/hls/dash) rather than a still image. */
-private fun isStreamUrl(url: String): Boolean {
-    val u = url.lowercase()
-    return u.startsWith("rtsp://") || u.startsWith("rtsps://") ||
-        u.contains(".m3u8") || u.endsWith(".mpd")
+
+/** Where [n]'s video comes from: a camera entity's live stream, or a stream media_url (auto-detected). */
+private suspend fun resolveVideoUrl(n: TvNotification, repository: HaRepository): String? = when {
+    n.cameraStream.isNotBlank() -> repository.cameraStreamUrl(n.cameraStream)
+    n.mediaType.equals("video", true) && n.mediaUrl.isNotBlank() -> n.mediaUrl
+    isStreamUrl(n.mediaUrl) -> n.mediaUrl
+    else -> null
 }
 
 /**
- * Whether [n] carries video — the same three cases [NotificationCard] resolves a stream from,
- * decidable before that resolution runs (a camera's stream URL comes back from HA asynchronously).
+ * One notification's video, shared by its card, its enlarged view and [NotificationVideoLayer]: the
+ * URL resolved once for all three, where the card's media box is, and whether the stream has failed.
  */
-private fun hasVideo(n: TvNotification): Boolean =
-    n.cameraStream.isNotBlank() ||
-        (n.mediaType.equals("video", true) && n.mediaUrl.isNotBlank()) ||
-        isStreamUrl(n.mediaUrl)
+internal class VideoSlot {
+    var url by mutableStateOf<String?>(null)
+    /** The card's media box, in root coordinates: where [NotificationVideoLayer] draws while not enlarged. */
+    var cardBounds by mutableStateOf<Rect?>(null)
+    /** [TvNotification.createdAt] of the push whose stream failed, so a repeat trigger starts clean. */
+    var failedAt by mutableStateOf<Long?>(null)
+}
+
+/**
+ * The video state of the notifications on screen, held above both the card and the enlarged view so
+ * that OK and BACK only *resize* one running player's view instead of stopping one and starting
+ * another (see [NotificationVideoLayer]).
+ *
+ * Issue #4. Each surface used to own its player, so OK released the card's and opened a second on
+ * the same URL ~130 ms later. Ring-MQTT's on-demand RTSP path is gone for a moment once its last
+ * reader leaves, and the reporter's log shows 3 of 4 such reconnects answered `DESCRIBE 404` — only
+ * Auto's VLC retry rescued them, so a push with `player: exoplayer` went black, and every OK paid a
+ * failed open plus a fresh 1.6–4 s start. It also removes a second `camera_stream` URL request.
+ *
+ * Moving the player itself with `movableContentOf` was tried first and crashed on OK on the VH21
+ * (`LayoutNode.insertAt`: "already has a parent", from `CopyNodesToNewAnchorLocation`, Compose BOM
+ * 2024.09) — the moved content holds an AndroidView. Then the card's player drew into the enlarged
+ * view's surface instead (a since-removed `surfaceOverride`): ExoPlayer moves a running codec to a new
+ * surface in ~4 ms, but libVLC cannot — 3.x's mediacodec module sets the surface only at configure
+ * and never calls setOutputSurface — so VLC tore its decoder down on every OK and BACK and showed
+ * black until the next keyframe (3.3 s on the VH21, 5.7 s on the UR3). A view that only changes
+ * size keeps its surface, so neither engine notices.
+ */
+@Stable
+class NotificationVideos internal constructor() {
+    private val slots = HashMap<String, VideoSlot>()
+    internal fun slot(id: String): VideoSlot = slots.getOrPut(id) { VideoSlot() }
+    internal fun drop(id: String) { slots.remove(id) }
+}
+
+/** Keeps one [VideoSlot] per notification that carries video, resolving its URL once for both surfaces. */
+@Composable
+fun rememberNotificationVideos(items: List<TvNotification>, repository: HaRepository): NotificationVideos {
+    val videos = remember { NotificationVideos() }
+    items.filter(::hasVideo).forEach { n ->
+        key(n.id) {
+            val slot = videos.slot(n.id)
+            LaunchedEffect(n.cameraStream, n.mediaUrl, n.mediaType) { slot.url = resolveVideoUrl(n, repository) }
+            DisposableEffect(Unit) { onDispose { videos.drop(n.id) } }
+        }
+    }
+    return videos
+}
+
+
+/**
+ * The one notification video that plays, drawn above the cards and the enlarged view. It sits over
+ * its card's media box and grows to the whole screen when the notification is enlarged, then shrinks
+ * back on BACK: the same view throughout, so the same surface, and no engine has to move its decoder.
+ * Compose it last in the notification window, so it is on top of both.
+ */
+@Composable
+fun NotificationVideoLayer(items: List<TvNotification>, enlargedId: String?, videos: NotificationVideos) {
+    val n = playingVideoId(items, enlargedId)?.let { id -> items.firstOrNull { it.id == id } } ?: return
+    val slot = videos.slot(n.id)
+    val url = slot.url ?: return
+    if (slot.failedAt == n.createdAt) return
+    val enlarged = enlargedId == n.id
+    val bounds = slot.cardBounds
+    // Until the card has been laid out there is nowhere to draw. After that the bounds only move, so
+    // the player below is never torn down by this line.
+    if (!enlarged && bounds == null) return
+    val density = LocalDensity.current
+    key(n.id) {
+        // One modifier chain in both states, only its values change. The first version swapped
+        // `fillMaxSize().background()` for `offset.size.clip()`, and every BACK released and reopened
+        // the stream (VH21): putting `clip` back adds a graphics layer above the AndroidView, which
+        // destroyed the TextureView's surface. OK, which only removed the layer, was seamless.
+        val small = !enlarged && bounds != null
+        val place = with(density) {
+            Modifier
+                .absoluteOffset { if (small) IntOffset(bounds!!.left.toInt(), bounds.top.toInt()) else IntOffset.Zero }
+                .then(if (small) Modifier.size(bounds!!.width.toDp(), bounds.height.toDp()) else Modifier.fillMaxSize())
+                .clip(RoundedCornerShape(if (small) 10.dp else 0.dp))
+                .background(if (small) Color.Transparent else Color.Black)
+        }
+        // The window's root measures its children at exactly the window's size, which overrides
+        // `size` on a top-level box — the first try drew the card's video at 1920x1080. A full-size
+        // parent lets the video's own box be smaller.
+        Box(Modifier.fillMaxSize()) {
+        Box(place) {
+            StreamVideo(
+                url = url, player = n.player, modifier = Modifier.fillMaxSize(),
+                onFailed = { slot.failedAt = n.createdAt }, diagLabel = "notification ${n.id}",
+                rtspTcp = n.rtspTcp,
+            )
+            if (enlarged) {
+                Text(
+                    "BACK to close",
+                    color = Color.White.copy(alpha = 0.72f), fontSize = 13.sp,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(24.dp),
+                )
+            }
+        }
+        }
+        LaunchedEffect(enlarged) {
+            com.tvassist.data.logs.DiagLog.i(
+                "HaCamera",
+                "notification ${n.id}: video ${if (enlarged) "enlarged" else "in the card"} (same view, same surface)",
+            )
+        }
+    }
+}
 
 /** Renders the active pushed notifications as themed toasts/banners in their chosen corners. */
 @Composable
@@ -100,16 +214,10 @@ fun NotificationOverlay(
     items: List<TvNotification>,
     repository: HaRepository,
     theme: OverlayTheme,
+    videos: NotificationVideos,
     /** How far bottom-anchored pills must sit above the bottom edge — the voice bar's height. */
     bottomInset: androidx.compose.ui.unit.Dp = 0.dp,
-    /** The notification [NotificationEnlarged] is showing, if any; its card stops its own video. */
-    enlargedId: String? = null,
 ) {
-    // At most one notification video plays: the newest, and none while one is enlarged (which plays
-    // its own). Each player is a hardware decoder and, for a 4K camera, ~260 MB of buffers; two at
-    // once — a card and its enlarged view — took the UR3 to 120 MB free with a dozen apps killed and
-    // a black enlarged view. Cards that don't play keep their poster.
-    val playingId = if (enlargedId != null) null else items.lastOrNull(::hasVideo)?.id
     CompositionLocalProvider(LocalOverlayTheme provides theme) {
         Box(Modifier.fillMaxSize().padding(18.dp)) {
             items.groupBy { it.position }.forEach { (position, list) ->
@@ -122,7 +230,7 @@ fun NotificationOverlay(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     list.takeLast(5).forEach { n ->
-                        key(n.id) { NotificationCard(n, repository, fromTop, playVideo = n.id == playingId) }
+                        key(n.id) { NotificationCard(n, repository, videos, fromTop) }
                     }
                 }
             }
@@ -136,20 +244,18 @@ fun NotificationOverlay(
  * Rendered on top of the toasts in the notification overlay window.
  */
 @Composable
-fun NotificationEnlarged(items: List<TvNotification>, enlargedId: String?, repository: HaRepository) {
+fun NotificationEnlarged(
+    items: List<TvNotification>,
+    enlargedId: String?,
+    repository: HaRepository,
+    videos: NotificationVideos,
+) {
     val n = enlargedId?.let { id -> items.firstOrNull { it.id == id } } ?: return
-    var vUrl by remember(n.id) { mutableStateOf<String?>(null) }
-    LaunchedEffect(n.id, n.cameraStream, n.mediaUrl, n.mediaType) {
-        vUrl = when {
-            n.cameraStream.isNotBlank() -> repository.cameraStreamUrl(n.cameraStream)
-            n.mediaType.equals("video", true) && n.mediaUrl.isNotBlank() -> n.mediaUrl
-            isStreamUrl(n.mediaUrl) -> n.mediaUrl
-            else -> null
-        }
-    }
+    val slot = if (hasVideo(n)) videos.slot(n.id) else null
+    val vUrl = slot?.url
     var still by remember(n.id) { mutableStateOf<ImageBitmap?>(null) }
-    // Set when the stream died and its engine is not retrying it (StreamVideo's onFailed).
-    var failed by remember(n.id, n.createdAt) { mutableStateOf(false) }
+    // Set by NotificationVideoLayer when the stream died and its engine is not retrying it.
+    val failed = slot != null && slot.failedAt == n.createdAt
     LaunchedEffect(n.id) {
         com.tvassist.data.logs.DiagLog.i(
             "HaCamera",
@@ -169,11 +275,8 @@ fun NotificationEnlarged(items: List<TvNotification>, enlargedId: String?, repos
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         val v = vUrl
         when {
-            v != null && !failed ->
-                StreamVideo(
-                    url = v, player = n.player, modifier = Modifier.fillMaxSize(), onFailed = { failed = true },
-                    diagLabel = "enlarged notification ${n.id}", rtspTcp = n.rtspTcp,
-                )
+            // NotificationVideoLayer draws the video over this, grown to the whole screen.
+            v != null && slot != null && !failed -> Unit
             still != null -> Image(still!!, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             failed -> Text("Live video unavailable", color = Color.White, fontSize = 18.sp)
             else -> Text("Loading ${n.title.ifBlank { "camera" }}…", color = Color.White, fontSize = 18.sp)
@@ -190,13 +293,8 @@ fun NotificationEnlarged(items: List<TvNotification>, enlargedId: String?, repos
 private fun NotificationCard(
     n: TvNotification,
     repository: HaRepository,
+    videos: NotificationVideos,
     fromTop: Boolean,
-    /**
-     * Whether this card may play its video; otherwise it shows the poster. False for every card but
-     * the newest video one, and for all of them while a notification is enlarged — see
-     * NotificationOverlay's `playingId`.
-     */
-    playVideo: Boolean = true,
 ) {
     // The border color, when explicitly set, also tints the icon — otherwise no border, no chip,
     // neutral icon tint.
@@ -247,21 +345,15 @@ private fun NotificationCard(
             else -> null
         }
     }
-    // Resolve the video source: a camera entity's live stream, or a stream media_url (auto-detected).
-    var videoUrl by remember(n.id) { mutableStateOf<String?>(null) }
-    LaunchedEffect(n.id, n.cameraStream, n.mediaUrl, n.mediaType) {
-        videoUrl = when {
-            n.cameraStream.isNotBlank() -> repository.cameraStreamUrl(n.cameraStream)
-            n.mediaType.equals("video", true) && n.mediaUrl.isNotBlank() -> n.mediaUrl
-            isStreamUrl(n.mediaUrl) -> n.mediaUrl
-            else -> null
-        }
-    }
+    // The video source, resolved once for this card and its enlarged view (NotificationVideos).
+    val slot = if (hasVideo(n)) videos.slot(n.id) else null
+    val videoUrl = slot?.url
     // Instant snapshot poster shown under the video while the stream starts (masks startup latency).
     var videoPoster by remember(n.id) { mutableStateOf<ImageBitmap?>(null) }
     // Set when the stream died and its engine is not retrying it. Keyed like the poster's effect, so
     // a repeat trigger reusing this card's id gets a fresh attempt rather than the old failure.
-    var videoFailed by remember(n.id, n.createdAt) { mutableStateOf(false) }
+    val videoFailed = slot != null && slot.failedAt == n.createdAt
+    // Told to the enlarged view too, which shows the snapshot or a message in its place.
     LaunchedEffect(n.id, n.createdAt, n.cameraStream) {
         val camId = n.cameraStream.ifBlank { n.camera }
         if (camId.isNotBlank()) {
@@ -377,19 +469,18 @@ private fun NotificationCard(
                     // showed whatever was on TV through it, and after a failed stream stayed that
                     // way: issue #3's "empty, see-through box".
                     Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))
-                        .background(MEDIA_BACKGROUND),
+                        .background(MEDIA_BACKGROUND)
+                        // NotificationVideoLayer draws the playing video exactly here.
+                        .onGloballyPositioned { if (slot != null) slot.cardBounds = it.boundsInRoot() },
                     contentAlignment = Alignment.Center,
                 ) {
+                    // Gone from the screen (a corner shows only its newest five cards) while the
+                    // notification still exists: without this the layer would keep drawing the video
+                    // at the last position, over whichever card is there now.
+                    DisposableEffect(slot) { onDispose { slot?.cardBounds = null } }
                     // Snapshot shows instantly; the video draws over it once it starts.
                     videoPoster?.let {
                         Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    }
-                    if (playVideo && !videoFailed) {
-                        StreamVideo(
-                            url = vUrl, player = n.player, modifier = Modifier.fillMaxSize(),
-                            onFailed = { videoFailed = true }, diagLabel = "notification card ${n.id}",
-                            rtspTcp = n.rtspTcp,
-                        )
                     }
                     if (videoFailed) {
                         // Over the poster, a small label at the bottom; with no poster, the box's only content.
