@@ -10,6 +10,7 @@ package com.tvassist.ui.maps
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -23,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import com.tvassist.data.logs.DiagLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -100,7 +102,10 @@ internal fun VectorMap(
     glideLinear: Boolean = false,
 ) {
     val context = LocalContext.current
+    val timeline = remember(context) { MapTimeline() }
+    timeline.look = look
     val mapView = remember(context) {
+        timeline.mark("opening")
         MapLibre.getInstance(context.applicationContext)
         val options = MapLibreMapOptions.createFromAttributes(context)
             .textureMode(true)
@@ -112,7 +117,14 @@ internal fun VectorMap(
             .camera(CameraPosition.Builder().target(LatLng(lat, lng)).zoom(zoom).build())
         MapView(context, options).apply {
             onCreate(null)
+            timeline.mark("view created")
+            // Each fires once per style: the first complete frame, then idle (every tile in view
+            // fetched and drawn), which is the moment the map looks finished.
+            addOnDidFinishRenderingMapListener { fully -> if (fully) timeline.once("first full frame") }
+            addOnDidBecomeIdleListener { timeline.once("idle, all tiles drawn") }
+            addOnDidFailLoadingMapListener { error -> timeline.failed(error) }
             getMapAsync { m ->
+                timeline.mark("map ready")
                 m.uiSettings.setAllGesturesEnabled(false)
                 m.addOnCameraMoveListener { state.cameraMoved() }
                 state.map = m
@@ -126,6 +138,7 @@ internal fun VectorMap(
         mapView.onStart()
         mapView.onResume()
         onDispose {
+            timeline.mark("closed")
             state.map = null
             mapView.onPause()
             mapView.onStop()
@@ -137,7 +150,9 @@ internal fun VectorMap(
     // the camera, and the markers projected through it, stay where they are.
     LaunchedEffect(map, look) {
         val m = map ?: return@LaunchedEffect
-        m.setStyle(look.style())
+        val style = look.style()
+        timeline.styleRequested()
+        m.setStyle(style) { timeline.mark("style loaded") }
     }
     var shownZoom by remember { mutableStateOf(zoom) }
     LaunchedEffect(map, lat, lng, zoom) {
@@ -194,6 +209,42 @@ internal suspend fun vectorMapSnapshot(context: Context, lat: Double, lng: Doubl
             }
         }
     }
+
+/**
+ * How long one map view takes to become a finished map, for Detailed logging: opening the
+ * OpenStreetMap map was reported as slow (about 3 s on the VH21, 2026-12-02) and the log could not
+ * say where the time went — MapLibre logs its network requests, never "style loaded" or "drawn".
+ *
+ * Every line is `map (<look>): <step> after N ms`, counted from the composable first asking for the
+ * map, so a capture splits the wait into setting up the view, fetching and parsing the style, and
+ * fetching and drawing tiles. A ▶ look change requests a new style and logs its own frame and idle.
+ * Main thread only (composition and MapLibre's callbacks), so no locking.
+ */
+private class MapTimeline {
+    var look: VectorLook = VectorLook.OSM_LIGHT
+    private val openedAt = SystemClock.elapsedRealtime()
+    private val logged = HashSet<String>()
+
+    fun mark(step: String) {
+        DiagLog.i(MAP_TAG, "map ($look): $step after ${SystemClock.elapsedRealtime() - openedAt} ms")
+    }
+
+    /** [mark], but only the first time since the style was last requested: these fire every frame. */
+    fun once(step: String) {
+        if (logged.add(step)) mark(step)
+    }
+
+    fun styleRequested() {
+        logged.clear()
+        mark("style requested")
+    }
+
+    fun failed(error: String?) {
+        DiagLog.w(MAP_TAG, "map ($look): failed to load after ${SystemClock.elapsedRealtime() - openedAt} ms: $error")
+    }
+}
+
+private const val MAP_TAG = "HaMap"
 
 /** The screens' own background, so the map's first frames match it instead of flashing white. */
 private const val MAP_BACKGROUND = 0xFF0B0E12.toInt()
