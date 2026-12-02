@@ -18,6 +18,7 @@ import kotlinx.serialization.json.jsonObject
  *  POST /notify/clear?id=…  remove one (or all, if id omitted)
  *  POST /set/overlay        dim/clock/corner overlay control
  *  POST /notify_fixed       pinned "pill" widgets
+ *  POST /sidebar?action=…   open, close or toggle (default) the control sidebar
  *  GET  /                   a small status page
  *
  * When [token] is non-blank, every state-changing endpoint requires a matching `?token=` / `X-Token`.
@@ -32,11 +33,14 @@ class NotificationServer(
     private val speakMode: () -> String = { "both" },
     private val speak: (List<String>, Map<String, String>) -> Unit = { _, _ -> },
     private val playSound: (Map<String, String>) -> Unit = {},
+    /** Opens, closes or toggles the sidebar: called with "open", "close" or "toggle". */
+    private val sidebar: (String) -> Unit = {},
 ) : TinyHttpServer(port, "NotifyServer") {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    override fun handle(req: HttpRequest): HttpResponse {
+    // Public rather than protected so tests can drive a request through routing and the token check.
+    public override fun handle(req: HttpRequest): HttpResponse {
         if (req.method == "GET" && req.path == "/") return html(statusHtml())
         val required = token().trim()
         val provided = (req.headers["x-token"] ?: req.query["token"] ?: "")
@@ -111,6 +115,24 @@ class NotificationServer(
                     json("""{"ok":false,"error":"url (or sound) required"}""", 400)
                 } else {
                     playSound(f); json("""{"ok":true}""")
+                }
+            }
+            // Issue #8: the sidebar without the trigger key — for a remote that has no spare button to
+            // bind (an HDMI-CEC remote passes only D-pad, OK, Back and Home), driven from HA instead.
+            // Not under /set/overlay, which is the dim/clock overlay and predates the sidebar's name.
+            req.path == "/sidebar" && (req.method == "POST" || req.method == "GET") -> {
+                when (val action = sidebarAction(fields()["action"])) {
+                    null -> json("""{"ok":false,"error":"action must be open, close or toggle"}""", 400)
+                    // Starting the sidebar's service from here is a background start, which Android
+                    // 12+ may refuse (ForegroundServiceStartNotAllowedException). Uncaught, the
+                    // worker dropped the connection with no reply and HA saw only a failed call.
+                    else -> runCatching { sidebar(action) }.fold(
+                        onSuccess = { json("""{"ok":true,"action":"$action"}""") },
+                        onFailure = { e ->
+                            android.util.Log.w(TAG, "sidebar $action failed", e)
+                            json("""{"ok":false,"error":"the TV refused to open the sidebar: ${e.javaClass.simpleName}"}""", 500)
+                        },
+                    )
                 }
             }
             req.path == "/set/overlay" && (req.method == "POST" || req.method == "GET") -> {
@@ -265,6 +287,14 @@ class NotificationServer(
         )
     }
 
+    /** `open`/`show`, `close`/`hide`, `toggle` (also when absent) — or null for anything else. */
+    internal fun sidebarAction(v: String?): String? = when (v?.trim()?.lowercase().orEmpty()) {
+        "", "toggle" -> "toggle"
+        "open", "show" -> "open"
+        "close", "hide" -> "close"
+        else -> null
+    }
+
     private fun isTruthy(v: String?): Boolean = v?.trim()?.lowercase() in setOf("1", "true", "yes", "on")
 
     /**
@@ -298,6 +328,7 @@ class NotificationServer(
         <p>This TV is listening. Push a notification with:</p>
         <p><code>POST /notify</code> &nbsp; {"message":"Hello","title":"TV Assist","icon":"mdi:bell","duration":8}</p>
         <p><code>POST /notify/clear?id=…</code> to dismiss a persistent one.</p>
+        <p><code>POST /sidebar?action=open</code> (or <code>close</code>, <code>toggle</code>) to show the control sidebar.</p>
         </body></html>
     """.trimIndent()
 
