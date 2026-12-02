@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -17,6 +18,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
@@ -144,6 +146,42 @@ internal fun TriggersPage(viewModel: ConnectionViewModel, onBack: () -> Unit) {
         Text("Current: ${keyName(settings.triggerKeyCode)}", color = Color(0xFF8AB4F8), fontSize = 16.sp)
         Spacer(Modifier.height(12.dp))
         TriggerKeyCapture(onCaptured = viewModel::setTriggerKey)
+
+        Spacer(Modifier.height(22.dp))
+        // Issue #6. Asking Android to filter key events — which is how the trigger key is caught —
+        // costs every held button its repeats, volume included: the remote sends one down and one
+        // up per hold, and the repeats Android synthesises in between never arrive. Off by default
+        // because the cure has a price the user should choose to pay.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Volume hold fix", fontSize = 16.sp, color = Color.White)
+                Text(
+                    "Turn this on if holding a volume button moves it only one step. Tap volume " +
+                        "once, then hold: the tap pauses key capture so the hold repeats normally. " +
+                        "Android cannot repeat the very first press. During the pause the trigger " +
+                        "and mic keys go to the TV instead, so the overlay won't open: Guide does " +
+                        "nothing or opens the TV's own guide. Any volume change starts the pause, " +
+                        "including one from Home Assistant.",
+                    color = Color(0xFF999999), fontSize = 13.sp,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            ChipButton(
+                if (settings.volumeHoldFix) "On" else "Off",
+                selected = settings.volumeHoldFix,
+                onClick = { viewModel.setVolumeHoldFix(!settings.volumeHoldFix) },
+            )
+        }
+        if (settings.volumeHoldFix) {
+            Spacer(Modifier.height(10.dp))
+            Text("Pause after the last volume change", color = Color(0xFF999999), fontSize = 13.sp)
+            Spacer(Modifier.height(6.dp))
+            OptionChips(
+                options = listOf(5, 10, 15, 20).map { it to "$it s" },
+                selected = settings.volumeHoldFixSeconds,
+                onSelect = viewModel::setVolumeHoldFixSeconds,
+            )
+        }
 
         Spacer(Modifier.height(26.dp))
         Text("Assist microphone", fontSize = 18.sp, color = Color.White)
