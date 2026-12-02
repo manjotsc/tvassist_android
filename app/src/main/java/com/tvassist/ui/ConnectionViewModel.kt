@@ -514,6 +514,14 @@ class ConnectionViewModel(
         viewModelScope.launch { settingsStore.setMicKeyCode(keyCode) }
     }
 
+    fun setVolumeHoldFix(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setVolumeHoldFix(enabled) }
+    }
+
+    fun setVolumeHoldFixSeconds(seconds: Int) {
+        viewModelScope.launch { settingsStore.setVolumeHoldFixSeconds(seconds) }
+    }
+
 
 
     fun setAssistMicId(micKey: String) {
@@ -787,7 +795,7 @@ class ConnectionViewModel(
     /** Surface a neutral warning/error message on the backup screen (e.g. missing-permission hints). */
     fun showMessage(msg: String) { _backupStatus.value = BackupStatus.Message(msg, ok = false) }
 
-    fun hasAllFilesAccess(): Boolean = settingsStore.hasAllFilesAccess()
+    fun hasStorageAccess(): Boolean = settingsStore.hasStorageAccess()
 
     /** Reload the backup list for [location] (call on entry and after any backup/delete/restore). */
     fun refreshBackups(location: com.tvassist.data.settings.BackupLocation) {
