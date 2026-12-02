@@ -37,7 +37,7 @@
     {
       "area": "Overlay & UI",
       "slug": "overlay",
-      "classes": ["OverlayThemeTest", "EntityIconResolveTest", "OverlayLayoutEditTest", "LegacyStyleMigrationTest"]
+      "classes": ["OverlayThemeTest", "EntityIconResolveTest", "OverlayLayoutEditTest", "LegacyStyleMigrationTest", "VolumeHoldFixTest"]
     },
     {
       "area": "Maps",
@@ -47,7 +47,7 @@
     {
       "area": "Notifications",
       "slug": "notifications",
-      "classes": ["NotificationServerTest", "NotificationStoreTimingTest", "TtsUrlTest"]
+      "classes": ["NotificationServerTest", "NotificationStoreTimingTest", "TtsUrlTest", "NotificationVideoChoiceTest", "SidebarCommandTest"]
     },
     {
       "area": "Cameras & video",
@@ -62,7 +62,8 @@
     {
       "area": "Settings & backup",
       "slug": "settings",
-      "classes": ["SecretCryptoTest", "BackupCryptoTest", "NeedsKeepAliveTest", "SettingsBackupSerializationTest"]
+      "classes": ["SecretCryptoTest", "BackupCryptoTest", "NeedsKeepAliveTest", "SettingsBackupSerializationTest",
+        "ManifestPermissionsTest"]
     },
     {
       "area": "Setup console & updates",
