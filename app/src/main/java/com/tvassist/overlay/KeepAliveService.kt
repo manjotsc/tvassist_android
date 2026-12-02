@@ -243,6 +243,7 @@ class KeepAliveService : Service() {
                 applyOverlay = { fields -> scope.launch { app.settingsStore.applyOverlayCommand(fields) } },
                 fixedStore = app.fixedStore,
                 token = { notifToken },
+                sidebar = { action -> OverlayService.command(this, action) },
                 speakMode = { announceSpeakMode },
                 speak = { utterances, f ->
                     // Per-call HA values win; otherwise fall back to this TV's audio defaults. The
@@ -327,11 +328,15 @@ class KeepAliveService : Service() {
                     // Reported by the bar as it measures itself, so bottom-anchored pills clear it
                     // by exactly its height rather than by a constant that would drift out of date.
                     var voiceInset by remember { mutableStateOf(0.dp) }
+                    // Shared by the cards, the enlarged view and the video layer, so OK/BACK resize one player rather than restart it.
+                    val videos = com.tvassist.ui.notify.rememberNotificationVideos(items, app.haRepository)
                     OverlayDisplays(disp)
                     FixedPillsOverlay(pills, app.haRepository)
-                    NotificationOverlay(items, app.haRepository, theme, bottomInset = voiceInset, enlargedId = enlargedId)
+                    NotificationOverlay(items, app.haRepository, theme, videos, bottomInset = voiceInset)
                     VoiceBar(voiceUi, voiceLevel, theme) { voiceInset = it }
-                    com.tvassist.ui.notify.NotificationEnlarged(items, enlargedId, app.haRepository)
+                    com.tvassist.ui.notify.NotificationEnlarged(items, enlargedId, app.haRepository, videos)
+                    // Last, so the one playing video sits over its card and over the enlarged view.
+                    com.tvassist.ui.notify.NotificationVideoLayer(items, enlargedId, videos)
                 }
             }
         }
