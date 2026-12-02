@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -233,6 +234,9 @@ private fun ExoVideo(
     diagLabel: String = "stream",
 ) {
     val context = LocalContext.current
+    // The listener below is built once per url; read the current label and failure handler, not the first.
+    val label by rememberUpdatedState(diagLabel)
+    val failedCallback by rememberUpdatedState(onFailed)
     var textureView by remember { mutableStateOf<TextureView?>(null) }
     val settled = remember(url) { AtomicBoolean(false) }
     val openedAt = remember(url) { SystemClock.elapsedRealtime() }
@@ -254,34 +258,34 @@ private fun ExoVideo(
             }
             repeatMode = Player.REPEAT_MODE_ALL
             volume = 0f
-            DiagLog.i(CAMERA_TAG, "$diagLabel: open (exoplayer${rtspNote(url, rtspTcp)}) ${safeUrlForLog(url)}")
+            DiagLog.i(CAMERA_TAG, "$label: open (exoplayer${rtspNote(url, rtspTcp)}) ${safeUrlForLog(url)}")
             addListener(object : Player.Listener {
                 // A frame on screen is the only proof the stream actually worked; "buffering" and
                 // "ready" both happen on streams that never render.
                 override fun onRenderedFirstFrame() {
                     if (!settled.get()) {
-                        DiagLog.i(CAMERA_TAG, "$diagLabel: first frame (exoplayer) after ${SystemClock.elapsedRealtime() - openedAt} ms")
+                        DiagLog.i(CAMERA_TAG, "$label: first frame (exoplayer) after ${SystemClock.elapsedRealtime() - openedAt} ms")
                     }
                     settled.set(true)
                 }
                 override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
-                    if (videoSize.width > 0) DiagLog.i(CAMERA_TAG, "$diagLabel: video ${videoSize.width}x${videoSize.height}")
+                    if (videoSize.width > 0) DiagLog.i(CAMERA_TAG, "$label: video ${videoSize.width}x${videoSize.height}")
                 }
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     DiagLog.i(
                         CAMERA_TAG,
-                        "$diagLabel: ${playerStateName(playbackState)} after ${SystemClock.elapsedRealtime() - openedAt} ms",
+                        "$label: ${playerStateName(playbackState)} after ${SystemClock.elapsedRealtime() - openedAt} ms",
                     )
                 }
                 override fun onPlayerError(error: PlaybackException) {
                     // The whole cause chain: a decoder's own code (MediaCodec's errcode) is in there.
-                    DiagLog.w(CAMERA_TAG, "$diagLabel: error (exoplayer) ${error.errorCodeName}", error)
+                    DiagLog.w(CAMERA_TAG, "$label: error (exoplayer) ${error.errorCodeName}", error)
                     reportStreamOutcome(
                         settled, "exoplayer", url, openedAt,
                         "${error.errorCodeName}: ${error.message}",
                     )
                     // ExoPlayer delivers listener calls on the main thread already.
-                    onFailed?.invoke(isDecoderError(error.errorCode))
+                    failedCallback?.invoke(isDecoderError(error.errorCode))
                 }
             })
             prepare()
@@ -292,7 +296,7 @@ private fun ExoVideo(
         onDispose {
             reportStreamOutcome(settled, "exoplayer", url, openedAt, reason = null)
             exo.release()
-            DiagLog.i(CAMERA_TAG, "$diagLabel: released (exoplayer) after ${SystemClock.elapsedRealtime() - openedAt} ms")
+            DiagLog.i(CAMERA_TAG, "$label: released (exoplayer) after ${SystemClock.elapsedRealtime() - openedAt} ms")
         }
     }
     LaunchedEffect(textureView, captureKey) { captureFrames(textureView, captureKey) }
@@ -302,7 +306,7 @@ private fun ExoVideo(
         kotlinx.coroutines.delay(after)
         runCatching { exo.stop() }
         reportStreamOutcome(settled, "exoplayer", url, openedAt, "faked decoder failure (debug.tvassist.decoderfail)")
-        onFailed?.invoke(true)
+        failedCallback?.invoke(true)
     }
     // key(url): the factory only attaches `exo` to the TextureView when the view is first created,
     // so when `url` (and thus `exo`) changes we must rebuild the view — otherwise the new player
@@ -356,6 +360,9 @@ private fun VlcVideo(
     diagLabel: String = "stream",
 ) {
     val context = LocalContext.current
+    // As in ExoVideo: the event listener outlives a move between surfaces, so read these current.
+    val label by rememberUpdatedState(diagLabel)
+    val failedCallback by rememberUpdatedState(onFailed)
     val main = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     var textureView by remember { mutableStateOf<TextureView?>(null) }
     val settled = remember(url) { AtomicBoolean(false) }
@@ -366,9 +373,9 @@ private fun VlcVideo(
     var decoderBusy by remember(url) { mutableStateOf<Boolean?>(null) }
     var surfaceReady by remember(url) { mutableStateOf(false) }
     LaunchedEffect(url) {
-        DiagLog.i(CAMERA_TAG, "$diagLabel: open (vlc${rtspNote(url, rtspTcp)}) ${safeUrlForLog(url)}")
+        DiagLog.i(CAMERA_TAG, "$label: open (vlc${rtspNote(url, rtspTcp)}) ${safeUrlForLog(url)}")
         val busy = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { HardwareDecoder.isBusy() }
-        DiagLog.i(CAMERA_TAG, "$diagLabel: hardware decoder ${if (busy) "busy, vlc may decode in software" else "free"}")
+        DiagLog.i(CAMERA_TAG, "$label: hardware decoder ${if (busy) "busy, vlc may decode in software" else "free"}")
         decoderBusy = busy
     }
     LaunchedEffect(textureView, captureKey) { captureFrames(textureView, captureKey) }
@@ -461,7 +468,7 @@ private fun VlcVideo(
                         val track = runCatching { player.currentVideoTrack }.getOrNull()
                         DiagLog.i(
                             CAMERA_TAG,
-                            "$diagLabel: first frame (vlc) after ${SystemClock.elapsedRealtime() - openedAt} ms" +
+                            "$label: first frame (vlc) after ${SystemClock.elapsedRealtime() - openedAt} ms" +
                                 // The size is often not known yet at the first frame (0x0).
                                 (track?.takeIf { it.width > 0 }?.let { ", video ${it.width}x${it.height}" } ?: ""),
                         )
@@ -481,7 +488,7 @@ private fun VlcVideo(
                     } else {
                         // Not retrying: let the caller replace the dead picture. Posted, since this
                         // is libVLC's event thread and the caller writes Compose state.
-                        main.post { onFailed?.invoke() }
+                        main.post { failedCallback?.invoke() }
                     }
                 }
                 VlcMediaPlayer.Event.EndReached -> if (reloadOnEnd) loadNext(200)
@@ -499,7 +506,7 @@ private fun VlcVideo(
             runCatching { player.stop() }
             runCatching { player.vlcVout.detachViews() }
             runCatching { player.release() }
-            DiagLog.i(CAMERA_TAG, "$diagLabel: released (vlc) after ${SystemClock.elapsedRealtime() - openedAt} ms")
+            DiagLog.i(CAMERA_TAG, "$label: released (vlc) after ${SystemClock.elapsedRealtime() - openedAt} ms")
         }
     }
     // Render into a raw TextureView (like ExoPlayer) and force the display aspect to the view so
@@ -511,6 +518,22 @@ private fun VlcVideo(
         factory = { ctx ->
             TextureView(ctx).also { tv ->
                 textureView = tv
+                // The view can change size while it plays (a notification's video grows to the whole
+                // screen on OK). libVLC's AWindow replaces the surface listener below with its own, so
+                // onSurfaceTextureSizeChanged never reaches us, and VLC kept drawing at the old size in
+                // the bottom-left corner (its GL viewport's origin). Tell it from layout instead, as
+                // VideoLAN's own VLCVideoLayout does: a resize, not a new surface, so the decoder stays.
+                tv.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+                    val w = r - l
+                    val h = b - t
+                    if (w > 0 && h > 0 && (w != or - ol || h != ob - ot)) {
+                        runCatching {
+                            player.vlcVout.setWindowSize(w, h)
+                            player.aspectRatio = "$w:$h"
+                            player.scale = 0f
+                        }
+                    }
+                }
                 tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                         val vout = player.vlcVout
