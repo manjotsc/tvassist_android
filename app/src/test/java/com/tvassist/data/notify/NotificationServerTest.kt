@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import com.tvassist.data.web.HttpRequest
 import org.junit.Test
 
 /** Pure-JVM tests for the wire-field → object mapping and speak-mode logic. */
@@ -133,5 +134,43 @@ class NotificationServerTest {
         val s = server(speakMode = "separate", onSpeak = { u, _ -> captured = u })
         s.speakNotification(TvNotification(id = "1", message = "Msg", title = ""), emptyMap())
         assertEquals(listOf("Msg"), captured)
+    }
+
+    // ---- /sidebar (issue #8) ----
+
+    private fun sidebarCall(query: Map<String, String>, token: String = "", header: String? = null): Pair<Int, List<String>> {
+        val calls = mutableListOf<String>()
+        val srv = NotificationServer(port = 0, store = NotificationStore(), token = { token }, sidebar = { calls += it })
+        val headers = if (header != null) mapOf("x-token" to header) else emptyMap()
+        val res = srv.handle(HttpRequest("POST", "/sidebar", query, headers, ""))
+        return res.status to calls
+    }
+
+    @Test fun `sidebar defaults to toggle and accepts open, close and their synonyms`() {
+        assertEquals(200 to listOf("toggle"), sidebarCall(emptyMap()))
+        assertEquals(200 to listOf("toggle"), sidebarCall(mapOf("action" to "toggle")))
+        assertEquals(200 to listOf("open"), sidebarCall(mapOf("action" to "open")))
+        assertEquals(200 to listOf("open"), sidebarCall(mapOf("action" to " Show ")))
+        assertEquals(200 to listOf("close"), sidebarCall(mapOf("action" to "close")))
+        assertEquals(200 to listOf("close"), sidebarCall(mapOf("action" to "HIDE")))
+    }
+
+    @Test fun `an unknown sidebar action is refused and does nothing`() {
+        assertEquals(400 to emptyList<String>(), sidebarCall(mapOf("action" to "opne")))
+    }
+
+    @Test fun `a sidebar the TV refuses to start answers 500 instead of dropping the connection`() {
+        // Android 12+ may refuse a background foreground-service start; HA must hear about it.
+        val srv = NotificationServer(
+            port = 0, store = NotificationStore(),
+            sidebar = { throw IllegalStateException("startForegroundService not allowed") },
+        )
+        val res = srv.handle(HttpRequest("POST", "/sidebar", mapOf("action" to "open"), emptyMap(), ""))
+        assertEquals(500, res.status)
+    }
+
+    @Test fun `sidebar needs the token like every other endpoint`() {
+        assertEquals(401 to emptyList<String>(), sidebarCall(mapOf("action" to "open"), token = "secret"))
+        assertEquals(200 to listOf("open"), sidebarCall(mapOf("action" to "open"), token = "secret", header = "secret"))
     }
 }
