@@ -1,23 +1,11 @@
 package com.tvassist.data.settings
 
-import android.content.ContentUris
-import android.content.ContentValues
 import android.content.Context
-import android.net.Uri
-import android.provider.MediaStore
 import com.tvassist.data.notify.FixedPill
 import com.tvassist.data.notify.TvNotification
-import androidx.datastore.core.DataMigration
-import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
-import androidx.datastore.preferences.core.booleanPreferencesKey
-import androidx.datastore.preferences.core.intPreferencesKey
-import androidx.datastore.preferences.core.longPreferencesKey
-import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.core.stringSetPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -25,426 +13,35 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.io.IOException
 
-/** Serializable snapshot of all settings, used for backup/restore. */
-@Serializable
-data class SettingsBackup(
-    val version: Int = 1,
-    val baseUrl: String = "",
-    val token: String = "",
-    /** Verify the HA TLS certificate. Off allows a self-signed cert on a private (LAN) host. */
-    val verifySsl: Boolean = true,
-    val importedEntityIds: List<String> = emptyList(),
-    val sidebarEntityIds: List<String> = emptyList(),
-    val overlayLayout: OverlayLayout = OverlayLayout(),
-    val entityOverrides: Map<String, EntityOverride> = emptyMap(),
-    val triggerKeyCode: Int = 0,
-    val micKeyCode: Int = 0,
-    val assistMicId: String = "",
-    val assistPipelineId: String = "",
-    val autoCloseSeconds: Int = DEFAULT_AUTO_CLOSE_SECONDS,
-    val overlayPosition: String = "RIGHT",
-    val overlayCornerRadius: Int = 22,
-    val overlayMargin: Int = 32,
-    val overlayOpacity: Int = 95,
-    val overlayBgColor: Int = DEFAULT_OVERLAY_BG,
-    val overlayTileColor: Int = DEFAULT_OVERLAY_TILE,
-    val overlayAccentColor: Int = DEFAULT_OVERLAY_ACCENT,
-    val overlayBorderColor: Int = DEFAULT_OVERLAY_ACCENT,
-    val overlayBorderEnabled: Boolean = true,
-    val overlayIconOnColor: Int = DEFAULT_OVERLAY_ICON_ON,
-    val overlayIconOffColor: Int = DEFAULT_OVERLAY_ICON_OFF,
-    val overlayFocusColor: Int = DEFAULT_OVERLAY_ACCENT,
-    val overlaySizeScale: Int = DEFAULT_OVERLAY_SIZE,
-    val overlayAnimStyle: String = DEFAULT_OVERLAY_ANIM,
-    val overlayAnimSpeedMs: Int = DEFAULT_OVERLAY_ANIM_MS,
-    val dimLevel: Int = 0,
-    val clockEnabled: Boolean = false,
-    val clockCorner: String = "TOP_END",
-    val clockColor: Int = 0,
-    val clockSeconds: Boolean = false,
-    val clock24Hour: Boolean = false,
-    val clockSize: Int = 44,
-    val localCameras: List<LocalCamera> = emptyList(),
-    val mapCards: List<MapCard> = emptyList(),
-    // Service + notification config (added later; old backups fall back to these defaults).
-    val keepAlive: Boolean = true,
-    val notificationsEnabled: Boolean = false,
-    val notificationPort: Int = 8455,
-    val notificationDefaultDuration: Int = 8,
-    val interactiveEnlargeTimeout: Int = 0,
-    val notificationToken: String = "",
-    val streamPlayer: String = "auto",
-    val googleMapsApiKey: String = "",
-    val mapStyle: String = "roadmap",
-    val mapTraffic: Boolean = false,
-    val mapProvider: String = "",
-    val mapOsmDark: Boolean = true,
-    // Audio & announcements (TTS + sound files); per-TV defaults, overridable per HA call.
-    val announceEnabled: Boolean = true,
-    val announceVolume: Int = 100,
-    val announceDuckMode: String = "duck",
-    val announceLanguage: String = "",
-    val announceSpeakMode: String = "both",
-    val announceSoundRepeat: String = "once",
-    val announceSpeakRepeat: String = "once",
-    val announceRepeatGap: Int = 2,
-    val collectLogs: Boolean = true,
-    val persistLogs: Boolean = false,
-    // Settings.detailedLogsUntil is deliberately not backed up — see there.
-)
-
-// Default overlay colors (ARGB) for fresh installs — match the original hardcoded palette.
-const val DEFAULT_OVERLAY_BG = 0xFF12161B.toInt()
-const val DEFAULT_OVERLAY_TILE = 0xFF2A2F37.toInt()
-const val DEFAULT_OVERLAY_ACCENT = 0xFFF39C12.toInt()
-const val DEFAULT_OVERLAY_ICON_ON = 0xFFEAEDF0.toInt()
-const val DEFAULT_OVERLAY_ICON_OFF = 0xFF9AA3AE.toInt()
-
-// Overlay bar size (percent of the base layout) and open/close motion defaults.
-const val DEFAULT_OVERLAY_SIZE = 100
-const val OVERLAY_ANIM_SLIDE = "slide"
-const val OVERLAY_ANIM_FADE = "fade"
-const val OVERLAY_ANIM_NONE = "none"
-const val DEFAULT_OVERLAY_ANIM = OVERLAY_ANIM_SLIDE
-const val DEFAULT_OVERLAY_ANIM_MS = 220
-
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "tv_assist_settings")
-
 /**
- * Credentials (HA URL + long-lived token) live in their own DataStore so this one file can be
- * excluded from Android auto-backup while every other setting still backs up to Google. Installs
- * from before the split kept these in [dataStore]; the migration copies them across on first read.
+ * Reads and writes the app's settings. The values are [Settings] (Settings.kt), their keys and the
+ * DataStore files are in SettingsKeys.kt, the backup format is [SettingsBackup], and backup files
+ * are read and written by [BackupFiles].
  */
-private val Context.credentialsStore: DataStore<Preferences> by preferencesDataStore(
-    name = "tv_assist_credentials",
-    produceMigrations = { ctx ->
-        val urlKey = stringPreferencesKey("base_url")
-        val tokenKey = stringPreferencesKey("token")
-        listOf(object : DataMigration<Preferences> {
-            override suspend fun shouldMigrate(currentData: Preferences): Boolean =
-                currentData[urlKey] == null && currentData[tokenKey] == null
-            override suspend fun migrate(currentData: Preferences): Preferences {
-                val legacy = ctx.dataStore.data.first()
-                val url = legacy[urlKey]
-                val tok = legacy[tokenKey]
-                if (url == null && tok == null) return currentData
-                return currentData.toMutablePreferences().apply {
-                    url?.let { this[urlKey] = it }
-                    tok?.let { this[tokenKey] = it }
-                }
-            }
-            override suspend fun cleanUp() {}
-        })
-    },
-)
-
-/** Persisted connection + key-mapping configuration. */
-data class Settings(
-    val baseUrl: String = "",
-    val token: String = "",
-    /**
-     * Verify the Home Assistant TLS certificate. Turning this off lets a self-signed / private-CA
-     * cert connect, but only when the host resolves entirely into private address space — see
-     * [com.tvassist.data.ha.InsecureTls]. Ignored for `http://` and for public hosts.
-     */
-    val verifySsl: Boolean = true,
-    /** Curated entities the app tracks/loads (the imported pool). */
-    val importedEntityIds: List<String> = emptyList(),
-    /** Legacy flat list of overlay entities; migrated into [overlayLayout]. */
-    val sidebarEntityIds: List<String> = emptyList(),
-    /** Structured overlay layout (rows/columns/tiles). */
-    val overlayLayout: OverlayLayout = OverlayLayout(),
-    /** Per-entity customizations (name/icon/press actions), keyed by entity id. */
-    val entityOverrides: Map<String, EntityOverride> = emptyMap(),
-    /** KeyEvent keycode that opens the overlay (0 = unset). */
-    val triggerKeyCode: Int = 0,
-    /** KeyEvent keycode that opens Assist and starts listening (0 = unset). */
-    val micKeyCode: Int = 0,
-    /**
-     * Which microphone Assist listens with: blank = auto, "recognizer" = the TV's own recogniser
-     * (the only route to a remote's mic), or a "dev:<type>:<name>" audio input. See
-     * [com.tvassist.data.assist.listMicChoices].
-     */
-    val assistMicId: String = "",
-    /**
-     * Which Assist pipeline transcribes speech. Blank means HA's preferred one — which is also the
-     * one that fails when speech-to-text is only configured on some *other* pipeline, so this
-     * exists to reach that one. See [com.tvassist.data.ha.AssistPipeline].
-     */
-    val assistPipelineId: String = "",
-    /** Seconds of inactivity before the overlay auto-closes (0 = never). */
-    val autoCloseSeconds: Int = DEFAULT_AUTO_CLOSE_SECONDS,
-    /** Where the floating overlay docks (enum name). */
-    val overlayPosition: String = OverlayPosition.RIGHT.name,
-    /** Corner radius of the floating bar, in dp (0 = square). */
-    val overlayCornerRadius: Int = 22,
-    /** Margin the bar floats from the screen edges, in dp. */
-    val overlayMargin: Int = 32,
-    /** Background opacity of the bar, 0-100. */
-    val overlayOpacity: Int = 95,
-    /** Overlay panel background color (ARGB). */
-    val overlayBgColor: Int = DEFAULT_OVERLAY_BG,
-    /** Overlay tile color (ARGB). */
-    val overlayTileColor: Int = DEFAULT_OVERLAY_TILE,
-    /** Overlay accent/highlight color (ARGB). */
-    val overlayAccentColor: Int = DEFAULT_OVERLAY_ACCENT,
-    /** Overlay panel hairline border color (ARGB) and whether it's drawn. */
-    val overlayBorderColor: Int = DEFAULT_OVERLAY_ACCENT,
-    val overlayBorderEnabled: Boolean = true,
-    /** Entity icon tint when on/active and when off/inactive (ARGB). */
-    val overlayIconOnColor: Int = DEFAULT_OVERLAY_ICON_ON,
-    val overlayIconOffColor: Int = DEFAULT_OVERLAY_ICON_OFF,
-    /** Highlight color of the focused tile as you navigate the overlay (ARGB). */
-    val overlayFocusColor: Int = DEFAULT_OVERLAY_ACCENT,
-    /** Overlay bar size as a percent of the base layout (100 = default). */
-    val overlaySizeScale: Int = DEFAULT_OVERLAY_SIZE,
-    /** Open/close motion style: "slide" / "fade" / "none". */
-    val overlayAnimStyle: String = DEFAULT_OVERLAY_ANIM,
-    /** Open/close motion duration in milliseconds. */
-    val overlayAnimSpeedMs: Int = DEFAULT_OVERLAY_ANIM_MS,
-    /** Keep a foreground service alive so the overlay/connection stay warm in the background. */
-    val keepAlive: Boolean = true,
-    /** Run the REST notification server so Home Assistant can push toasts to the TV. */
-    val notificationsEnabled: Boolean = false,
-    /** Port the notification REST server listens on. */
-    val notificationPort: Int = 8455,
-    /** Default seconds a notification stays when the push doesn't specify a duration (0 = persistent). */
-    val notificationDefaultDuration: Int = 8,
-    /** Seconds an opened (enlarged) interactive notification is kept before auto-closing; 0 = stay
-     *  until BACK. A push can override per notification with `enlarge_timeout`. */
-    val interactiveEnlargeTimeout: Int = 0,
-    /** Optional shared secret for the notify server; blank = no auth (accept any LAN request). */
-    val notificationToken: String = "",
-    /** Default video engine for streams: auto / exoplayer / vlc. */
-    val streamPlayer: String = "auto",
-    /** Google Maps Platform API key for the person map (blank = free OpenStreetMap tiles). */
-    val googleMapsApiKey: String = "",
-    /** Google map style when a key is set: roadmap / satellite. */
-    val mapStyle: String = "roadmap",
-    /** Overlay live traffic on the person map (Google only). */
-    val mapTraffic: Boolean = false,
-    /** Which map (`MapSource` key); blank = the old rule, Google if a key is set else OpenStreetMap. */
-    val mapProvider: String = "",
-    /** OpenStreetMap drawn dark (else light). Absent in old backups → dark. */
-    val mapOsmDark: Boolean = true,
-    /** Master switch for TTS/sound announcements on this TV. */
-    val announceEnabled: Boolean = true,
-    /** Default announcement volume 0-100 (relative), when a push doesn't specify one. */
-    val announceVolume: Int = 100,
-    /** How the current TV audio reacts while announcing: "off" / "duck" / "pause". */
-    val announceDuckMode: String = "duck",
-    /** Default TTS language (BCP-47, e.g. "en-US"); blank = device default. */
-    val announceLanguage: String = "",
-    /**
-     * How a notification's title and message are voiced when `speak` is on: "both" = one utterance
-     * "Title. Message"; "separate" = title then message as two utterances; "message"/"title" = only
-     * that field. A push can override this per announcement with `speak_mode`.
-     */
-    val announceSpeakMode: String = "both",
-    /**
-     * Whether a notification's sound file plays once or loops until the notification leaves the
-     * screen: "once" / "loop". A push can override with `sound_repeat`.
-     */
-    val announceSoundRepeat: String = "once",
-    /**
-     * Whether a spoken notification is read once or repeats until the notification leaves the
-     * screen: "once" / "loop". A push can override with `speak_repeat`.
-     */
-    val announceSpeakRepeat: String = "once",
-    /** Seconds of pause between repeats of a repeating spoken announcement. A push can override with
-     * `speak_repeat_gap`. */
-    val announceRepeatGap: Int = 2,
-    /** Collect this app's log for issue reports (Settings → Logs). See LogCollector. */
-    val collectLogs: Boolean = true,
-    /** Also keep the log in rotating files so it survives a restart; off = memory only. */
-    val persistLogs: Boolean = false,
-    /**
-     * Epoch ms "Detailed logging" turns itself off at; 0 = off. See DiagLog. Not in backups: it is
-     * a 24-hour window, and restoring one would either do nothing (expired) or switch extra
-     * logging back on that nobody asked for on this TV.
-     */
-    val detailedLogsUntil: Long = 0L,
-    /** App-defined cameras (direct stream URLs, bypassing HA's HLS). */
-    val localCameras: List<LocalCamera> = emptyList(),
-    /** App-defined multi-entity location maps; each surfaces as a synthetic "map.ta_<id>" entity. */
-    val mapCards: List<MapCard> = emptyList(),
-    /** Ambiance dimming layer opacity over the TV picture, 0-95 (0 = off). */
-    val dimLevel: Int = 0,
-    /** Always-on corner clock overlay. */
-    val clockEnabled: Boolean = false,
-    /** Which screen corner the clock sits in (DisplayCorner enum name). */
-    val clockCorner: String = DisplayCorner.TOP_END.name,
-    /** Clock text color (ARGB); 0 = auto (white). */
-    val clockColor: Int = 0,
-    /** Show seconds on the clock. */
-    val clockSeconds: Boolean = false,
-    /** Use 24-hour time instead of 12-hour with AM/PM. */
-    val clock24Hour: Boolean = false,
-    /** Clock text size in sp. */
-    val clockSize: Int = 44,
-) {
-    /**
-     * Whether anything still needs [com.tvassist.overlay.KeepAliveService] running.
-     *
-     * One predicate rather than four copies of the same boolean chain, because the copies had
-     * already drifted apart and the two toggles were the ones that were wrong: turning keep-alive
-     * off stopped the service even when notifications, a dim/clock display or a bound mic key still
-     * depended on it, taking the notification server and the voice bar down with it.
-     *
-     * The mic key belongs here for the same reason it belongs in the boot condition — the voice bar
-     * is drawn by that service's overlay window and by nothing else, so stopping it does not degrade
-     * voice, it makes the button do nothing at all, silently.
-     */
-    val needsKeepAlive: Boolean
-        get() = keepAlive || notificationsEnabled || dimLevel > 0 || clockEnabled || micKeyCode != 0
-}
-
-/** A screen corner for the clock / fixed overlays. */
-enum class DisplayCorner {
-    TOP_START, TOP_END, BOTTOM_START, BOTTOM_END;
-
-    companion object {
-        fun fromName(name: String?): DisplayCorner = entries.firstOrNull { it.name == name } ?: TOP_END
-
-        /** Accepts both our enum names and TvOverlay's hot-corner strings. */
-        fun fromAny(raw: String?): DisplayCorner = when (raw?.trim()?.lowercase()) {
-            "top_start", "top-start", "top_left", "top-left", "topleft" -> TOP_START
-            "top_end", "top-end", "top_right", "top-right", "topright" -> TOP_END
-            "bottom_start", "bottom-start", "bottom_left", "bottom-left", "bottomleft" -> BOTTOM_START
-            "bottom_end", "bottom-end", "bottom_right", "bottom-right", "bottomright" -> BOTTOM_END
-            else -> fromName(raw)
-        }
-    }
-}
-
-/** Resolved on-screen display overlays (dimming + clock) shown by the keep-alive window. */
-data class OverlayDisplay(
-    val dimLevel: Int = 0,
-    val clockEnabled: Boolean = false,
-    val clockCorner: DisplayCorner = DisplayCorner.TOP_END,
-    val clockColor: Int = 0,
-    val clockSeconds: Boolean = false,
-    val clock24Hour: Boolean = false,
-    val clockSize: Int = 44,
-) {
-    /** Whether the overlay window needs to exist for these settings. */
-    val active: Boolean get() = dimLevel > 0 || clockEnabled
-
-    companion object {
-        fun from(s: Settings) = OverlayDisplay(
-            dimLevel = s.dimLevel.coerceIn(0, 95),
-            clockEnabled = s.clockEnabled,
-            clockCorner = DisplayCorner.fromName(s.clockCorner),
-            clockColor = s.clockColor,
-            clockSeconds = s.clockSeconds,
-            clock24Hour = s.clock24Hour,
-            clockSize = s.clockSize,
-        )
-    }
-}
-
-/** Default overlay auto-close timeout for fresh installs (0 = never). */
-const val DEFAULT_AUTO_CLOSE_SECONDS = 10
-
-/** Where the floating control overlay docks. Side positions are vertical; top/bottom horizontal. */
-enum class OverlayPosition {
-    RIGHT, LEFT, BOTTOM, TOP;
-
-    val isVertical: Boolean get() = this == RIGHT || this == LEFT
-
-    companion object {
-        fun fromName(name: String?): OverlayPosition =
-            entries.firstOrNull { it.name == name } ?: RIGHT
-    }
-}
-
-/** Resolved visual appearance for the floating overlay bar. */
-data class OverlayAppearance(
-    val position: OverlayPosition = OverlayPosition.RIGHT,
-    val cornerRadiusDp: Int = 22,
-    val marginDp: Int = 32,
-    val opacityPercent: Int = 95,
-    val bgColor: Int = DEFAULT_OVERLAY_BG,
-    val tileColor: Int = DEFAULT_OVERLAY_TILE,
-    val accentColor: Int = DEFAULT_OVERLAY_ACCENT,
-    val borderColor: Int = DEFAULT_OVERLAY_ACCENT,
-    val borderEnabled: Boolean = true,
-    val iconOnColor: Int = DEFAULT_OVERLAY_ICON_ON,
-    val iconOffColor: Int = DEFAULT_OVERLAY_ICON_OFF,
-    val focusColor: Int = DEFAULT_OVERLAY_ACCENT,
-    val sizeScale: Int = DEFAULT_OVERLAY_SIZE,
-    val animStyle: String = DEFAULT_OVERLAY_ANIM,
-    val animSpeedMs: Int = DEFAULT_OVERLAY_ANIM_MS,
-) {
-    companion object {
-        fun from(s: Settings) = OverlayAppearance(
-            position = OverlayPosition.fromName(s.overlayPosition),
-            cornerRadiusDp = s.overlayCornerRadius,
-            marginDp = s.overlayMargin,
-            opacityPercent = s.overlayOpacity,
-            bgColor = s.overlayBgColor,
-            tileColor = s.overlayTileColor,
-            accentColor = s.overlayAccentColor,
-            borderColor = s.overlayBorderColor,
-            borderEnabled = s.overlayBorderEnabled,
-            iconOnColor = s.overlayIconOnColor,
-            iconOffColor = s.overlayIconOffColor,
-            focusColor = s.overlayFocusColor,
-            sizeScale = s.overlaySizeScale,
-            animStyle = s.overlayAnimStyle,
-            animSpeedMs = s.overlayAnimSpeedMs,
-        )
-    }
-}
-
-/** Where settings backups are written/read. APP = private folder; others survive uninstall. */
-enum class BackupLocation {
-    APP, DOWNLOAD, USB;
-
-    val label: String get() = when (this) { APP -> "App"; DOWNLOAD -> "Download"; USB -> "USB" }
-    /**
-     * Whether this location needs a storage grant from the user. Download and USB both go through
-     * MediaStore on Android 10+ (Q), which needs no permission for the app's own files, so only the
-     * pre-Q (legacy external storage) path still requires a grant.
-     */
-    val needsAllFiles: Boolean get() = when (this) {
-        APP -> false
-        DOWNLOAD, USB -> android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q
-    }
-}
-
-/** One backup file on disk, surfaced to the restore picker. [path] is a stable id. */
-data class BackupInfo(
-    val path: String,
-    val name: String,
-    val timestampMs: Long,
-    val sizeBytes: Long,
-    val location: BackupLocation,
-)
-
 class SettingsStore(private val context: Context) {
 
+    private val backupFiles = BackupFiles(context)
+
     /**
-     * True if the app can read/write public storage (Download/USB). Android 11+ needs the
-     * "All files access" grant (MANAGE_EXTERNAL_STORAGE); Android 10 and below need the legacy
-     * WRITE_EXTERNAL_STORAGE runtime permission (with requestLegacyExternalStorage in the manifest).
+     * True if the app may write backups to Download/USB. Android 10+ always may: those go through
+     * MediaStore, which needs no permission for the app's own files. Android 9 and below need the
+     * legacy WRITE_EXTERNAL_STORAGE runtime permission.
+     *
+     * Android 11+ used to be asked for "All files access" (MANAGE_EXTERNAL_STORAGE) here. Nothing
+     * has needed it since backups moved to MediaStore, so the permission was removed (2026-12-02):
+     * it is the one scanners and the Play Store flag hardest, and declaring it unused was all cost.
      */
-    fun hasAllFilesAccess(): Boolean =
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            android.os.Environment.isExternalStorageManager()
-        } else {
+    fun hasStorageAccess(): Boolean =
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q ||
             context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-        }
+            android.content.pm.PackageManager.PERMISSION_GRANTED
 
 
     val settings: Flow<Settings> = combine(
@@ -465,6 +62,8 @@ class SettingsStore(private val context: Context) {
                 entityOverrides = readOverrides(prefs),
                 triggerKeyCode = prefs[KEY_TRIGGER] ?: 0,
                 micKeyCode = prefs[KEY_MIC] ?: 0,
+                volumeHoldFix = prefs[KEY_VOLUME_HOLD_FIX] ?: false,
+                volumeHoldFixSeconds = prefs[KEY_VOLUME_HOLD_FIX_SECONDS] ?: DEFAULT_VOLUME_HOLD_FIX_SECONDS,
 
                 assistMicId = prefs[KEY_ASSIST_MIC] ?: "",
                 assistPipelineId = prefs[KEY_ASSIST_PIPELINE] ?: "",
@@ -734,6 +333,14 @@ class SettingsStore(private val context: Context) {
         context.dataStore.edit { prefs -> prefs[KEY_MIC] = keyCode }
     }
 
+    suspend fun setVolumeHoldFix(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[KEY_VOLUME_HOLD_FIX] = enabled }
+    }
+
+    suspend fun setVolumeHoldFixSeconds(seconds: Int) {
+        context.dataStore.edit { prefs -> prefs[KEY_VOLUME_HOLD_FIX_SECONDS] = seconds }
+    }
+
 
 
     suspend fun setAssistMicId(micKey: String) {
@@ -982,143 +589,13 @@ class SettingsStore(private val context: Context) {
         }
     }
 
-    /** True on Android 10+ (Q), where Download backups go through MediaStore instead of raw files. */
-    private val usesMediaStore: Boolean
-        get() = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
+    /** Backups at [location], newest first, for the restore picker. */
+    suspend fun listBackups(location: BackupLocation): List<BackupInfo> =
+        withContext(Dispatchers.IO) { backupFiles.list(location) }
 
-    /** Directory for file-based backups at [location] (APP always; DOWNLOAD only pre-Q; USB). */
-    private fun backupDir(location: BackupLocation): File? = when (location) {
-        BackupLocation.APP -> context.getExternalFilesDir(null)
-        BackupLocation.DOWNLOAD ->
-            android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
-        BackupLocation.USB -> usbRoot()
-    }
-
-    // --- MediaStore-backed backups (Android 10+) ---------------------------------------------------
-    // The public Downloads folder (and a USB drive) need "All files access" for raw File I/O on
-    // Android 11+, and that grant screen is broken on some TVs. MediaStore lets us write/list/read/
-    // delete the app's OWN backup files there with no permission at all. Both DOWNLOAD (internal
-    // Downloads) and USB (a removable volume's Downloads) go through here; "paths" are content:// URIs.
-
-    /**
-     * The MediaStore Downloads collection backing [location], or null if unavailable (APP, or no USB).
-     *
-     * Only reached behind [usesMediaStore]; the annotation states that contract explicitly, since
-     * lint can't follow a guard expressed as a property getter and otherwise reports a false NewApi.
-     */
-    @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.Q)
-    private fun mediaStoreCollection(location: BackupLocation): Uri? = when (location) {
-        BackupLocation.DOWNLOAD -> MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        BackupLocation.USB -> removableVolumeName()?.let { MediaStore.Downloads.getContentUri(it) }
-        BackupLocation.APP -> null
-    }
-
-    /** Name of the first removable (USB/SD) MediaStore volume, or null if none is mounted. */
-    @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.Q)
-    private fun removableVolumeName(): String? =
-        MediaStore.getExternalVolumeNames(context)
-            .firstOrNull { it != MediaStore.VOLUME_EXTERNAL_PRIMARY }
-
-    /** Writes a backup into a MediaStore Downloads [collection]; returns its content:// URI. */
-    private fun exportToMediaStore(text: String, collection: Uri): String {
-        val resolver = context.contentResolver
-        // IS_PENDING hides the row while we write, and clearing it finalises the entry so MediaStore
-        // populates SIZE and DATE_MODIFIED (otherwise the list shows "0 B" / epoch-0 right after write).
-        val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, newBackupName())
-            put(MediaStore.Downloads.MIME_TYPE, "application/json")
-            put(MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
-            put(MediaStore.Downloads.IS_PENDING, 1)
-        }
-        val uri = resolver.insert(collection, values)
-            ?: throw IOException("Could not create the backup file")
-        try {
-            resolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-                ?: throw IOException("Could not open the backup file for writing")
-            resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
-        } catch (e: Exception) {
-            resolver.delete(uri, null, null) // don't leave a half-written pending row behind
-            throw e
-        }
-        return uri.toString()
-    }
-
-    /** Lists the app's own backup files in a MediaStore [collection], newest first. */
-    private fun mediaStoreBackups(collection: Uri, location: BackupLocation): List<BackupInfo> {
-        val projection = arrayOf(
-            MediaStore.Downloads._ID,
-            MediaStore.Downloads.DISPLAY_NAME,
-            MediaStore.Downloads.DATE_MODIFIED,
-            MediaStore.Downloads.DATE_ADDED,
-            MediaStore.Downloads.SIZE,
-        )
-        val selection = "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
-        val args = arrayOf("$BACKUP_PREFIX%.json")
-        val out = mutableListOf<BackupInfo>()
-        context.contentResolver.query(collection, projection, selection, args, null)?.use { c ->
-            val idCol = c.getColumnIndexOrThrow(MediaStore.Downloads._ID)
-            val nameCol = c.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
-            val dateCol = c.getColumnIndexOrThrow(MediaStore.Downloads.DATE_MODIFIED)
-            val dateAddedCol = c.getColumnIndexOrThrow(MediaStore.Downloads.DATE_ADDED)
-            val sizeCol = c.getColumnIndexOrThrow(MediaStore.Downloads.SIZE)
-            while (c.moveToNext()) {
-                val uri = ContentUris.withAppendedId(collection, c.getLong(idCol))
-                // Both dates are epoch SECONDS; fall back to DATE_ADDED if MODIFIED isn't populated yet.
-                val secs = c.getLong(dateCol).takeIf { it > 0 } ?: c.getLong(dateAddedCol)
-                out += BackupInfo(
-                    path = uri.toString(),
-                    name = c.getString(nameCol),
-                    timestampMs = secs * 1000L,
-                    sizeBytes = c.getLong(sizeCol),
-                    location = location,
-                )
-            }
-        }
-        return out.sortedByDescending { it.timestampMs }
-    }
-
-    /** All backup files at [location] (name "tv-assist-<model>-<ts>.json"), unordered. */
-    private fun backupFiles(location: BackupLocation): List<File> =
-        backupDir(location)
-            ?.listFiles { f -> f.isFile && f.name.startsWith(BACKUP_PREFIX) && f.name.endsWith(".json") }
-            ?.toList()
-            ?: emptyList()
-
-    /** Backups at [location], newest first, for the restore picker. Blocking file I/O. */
-    suspend fun listBackups(location: BackupLocation): List<BackupInfo> = withContext(Dispatchers.IO) {
-        if (usesMediaStore && location != BackupLocation.APP) {
-            val collection = mediaStoreCollection(location) ?: return@withContext emptyList()
-            return@withContext mediaStoreBackups(collection, location)
-        }
-        backupFiles(location)
-            .sortedByDescending { it.lastModified() }
-            .map { BackupInfo(it.absolutePath, it.name, it.lastModified(), it.length(), location) }
-    }
-
-    /** Deletes the backup at [path]. Returns true if it was removed. Blocking I/O. */
-    suspend fun deleteBackup(path: String): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            if (path.startsWith("content://")) {
-                context.contentResolver.delete(Uri.parse(path), null, null) > 0
-            } else {
-                File(path).takeIf { it.isFile }?.delete() == true
-            }
-        }.getOrDefault(false)
-    }
-
-    /** Filename = app name + TV model + timestamp, e.g. tv-assist-BRAVIA_4K_UR3-20260705_143000.json */
-    private fun newBackupName(): String {
-        val model = android.os.Build.MODEL.replace(Regex("[^A-Za-z0-9]+"), "_").trim('_').ifBlank { "tv" }
-        val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
-        return "$BACKUP_PREFIX$model-$ts.json"
-    }
-
-    /** First removable/USB volume root, if any (Android TVs mount these under /storage). */
-    fun usbRoot(): File? = runCatching {
-        File("/storage").listFiles()?.firstOrNull {
-            it.isDirectory && it.canRead() && it.name !in setOf("emulated", "self", "sdcard0")
-        }
-    }.getOrNull()
+    /** Deletes the backup at [path]. Returns true if it was removed. */
+    suspend fun deleteBackup(path: String): Boolean =
+        withContext(Dispatchers.IO) { backupFiles.delete(path) }
 
     /** App-private file holding the setup console's persisted self-signed TLS keystore. */
     fun tlsKeystoreFile(): File = File(context.filesDir, "tv_setup_cert.p12")
@@ -1134,21 +611,8 @@ class SettingsStore(private val context: Context) {
     ): Result<String> =
         withContext(Dispatchers.IO) {
             val text = json.encodeToString(SettingsBackup.serializer(), buildBackup(includeSecrets, passphrase))
-            // Android 10+ writes Download/USB via MediaStore (no permission needed).
-            if (usesMediaStore && location != BackupLocation.APP) {
-                val collection = mediaStoreCollection(location)
-                    ?: return@withContext Result.failure(IOException("No ${location.label} location available"))
-                return@withContext runCatching { exportToMediaStore(text, collection) }
-            }
             // File/USB enumeration + write are blocking; keep them off the (Main) caller thread.
-            val dir = backupDir(location)
-                ?: return@withContext Result.failure(IOException("No ${location.label} location available"))
-            runCatching {
-                dir.mkdirs()
-                val file = File(dir, newBackupName())
-                file.writeText(text)
-                file.absolutePath
-            }
+            backupFiles.write(text, location)
         }
 
     /** The backup as JSON text (for the web console to download), without writing a file. */
@@ -1156,7 +620,7 @@ class SettingsStore(private val context: Context) {
         json.encodeToString(SettingsBackup.serializer(), buildBackup(includeSecrets, passphrase))
 
     /** Suggested filename for a downloaded backup (app + TV model + timestamp). */
-    fun backupFileName(): String = newBackupName()
+    fun backupFileName(): String = backupFiles.newBackupName()
 
     private suspend fun buildBackup(includeSecrets: Boolean, passphrase: String): SettingsBackup {
         val s = settings.first()
@@ -1172,6 +636,7 @@ class SettingsStore(private val context: Context) {
             importedEntityIds = s.importedEntityIds, sidebarEntityIds = s.sidebarEntityIds,
             overlayLayout = s.overlayLayout, entityOverrides = s.entityOverrides,
             triggerKeyCode = s.triggerKeyCode, micKeyCode = s.micKeyCode,
+            volumeHoldFix = s.volumeHoldFix, volumeHoldFixSeconds = s.volumeHoldFixSeconds,
             assistMicId = s.assistMicId,
             assistPipelineId = s.assistPipelineId,
             autoCloseSeconds = s.autoCloseSeconds,
@@ -1215,19 +680,7 @@ class SettingsStore(private val context: Context) {
      * secrets with a wrong/blank passphrase are simply dropped (the rest of the backup still restores).
      */
     suspend fun restoreFromFile(path: String, passphrase: String = ""): Result<SettingsBackup> = withContext(Dispatchers.IO) {
-        val raw = try {
-            if (path.startsWith("content://")) {
-                context.contentResolver.openInputStream(Uri.parse(path))?.use {
-                    it.readBytes().toString(Charsets.UTF_8)
-                } ?: return@withContext Result.failure(IOException("Backup not found: $path"))
-            } else {
-                val file = File(path)
-                if (!file.exists()) return@withContext Result.failure(IOException("Backup not found: $path"))
-                file.readText()
-            }
-        } catch (e: Exception) {
-            return@withContext Result.failure(e)
-        }
+        val raw = backupFiles.read(path).getOrElse { return@withContext Result.failure(it) }
         restoreFromText(raw, passphrase)
     }
 
@@ -1274,6 +727,8 @@ class SettingsStore(private val context: Context) {
                     json.encodeToString(overridesSerializer, backup.entityOverrides)
                 prefs[KEY_TRIGGER] = backup.triggerKeyCode
                 prefs[KEY_MIC] = backup.micKeyCode
+                prefs[KEY_VOLUME_HOLD_FIX] = backup.volumeHoldFix
+                prefs[KEY_VOLUME_HOLD_FIX_SECONDS] = backup.volumeHoldFixSeconds
 
                 prefs[KEY_ASSIST_MIC] = backup.assistMicId
                 prefs[KEY_ASSIST_PIPELINE] = backup.assistPipelineId
@@ -1334,77 +789,4 @@ class SettingsStore(private val context: Context) {
       }
     }
 
-    private companion object {
-        const val BACKUP_PREFIX = "tv-assist-"
-        val json = Json { prettyPrint = true; ignoreUnknownKeys = true; encodeDefaults = true }
-
-        val KEY_BASE_URL = stringPreferencesKey("base_url")
-        val KEY_TOKEN = stringPreferencesKey("token")
-        val KEY_VERIFY_SSL = booleanPreferencesKey("verify_ssl")
-        // Imported pool (JSON list of entity ids) the app tracks/loads.
-        val KEY_IMPORTED = stringPreferencesKey("imported_entity_ids")
-        // Ordered list (JSON) of sidebar entity ids; KEY_SIDEBAR_SET is the legacy set.
-        val KEY_SIDEBAR_ORDERED = stringPreferencesKey("sidebar_entity_ids")
-        val KEY_SIDEBAR_SET = stringSetPreferencesKey("sidebar_entities")
-        // Structured overlay layout (JSON OverlayLayout).
-        val KEY_OVERLAY_LAYOUT = stringPreferencesKey("overlay_layout")
-        // Per-entity overrides (JSON Map<entityId, EntityOverride>).
-        val KEY_OVERRIDES = stringPreferencesKey("entity_overrides")
-        val KEY_TRIGGER = intPreferencesKey("trigger_key_code")
-        val KEY_MIC = intPreferencesKey("mic_key_code")
-
-        val KEY_ASSIST_MIC = stringPreferencesKey("assist_mic_id")
-        val KEY_ASSIST_PIPELINE = stringPreferencesKey("assist_pipeline_id")
-        val KEY_AUTO_CLOSE = intPreferencesKey("auto_close_seconds")
-        val KEY_OVERLAY_POSITION = stringPreferencesKey("overlay_position")
-        val KEY_OVERLAY_CORNER = intPreferencesKey("overlay_corner_radius")
-        val KEY_OVERLAY_MARGIN = intPreferencesKey("overlay_margin")
-        val KEY_OVERLAY_OPACITY = intPreferencesKey("overlay_opacity")
-        val KEY_OVERLAY_BG = intPreferencesKey("overlay_bg_color")
-        val KEY_OVERLAY_TILE = intPreferencesKey("overlay_tile_color")
-        val KEY_OVERLAY_ACCENT = intPreferencesKey("overlay_accent_color")
-        val KEY_OVERLAY_BORDER = intPreferencesKey("overlay_border_color")
-        val KEY_OVERLAY_BORDER_ON = booleanPreferencesKey("overlay_border_enabled")
-        val KEY_OVERLAY_ICON_ON = intPreferencesKey("overlay_icon_on_color")
-        val KEY_OVERLAY_ICON_OFF = intPreferencesKey("overlay_icon_off_color")
-        val KEY_OVERLAY_FOCUS = intPreferencesKey("overlay_focus_color")
-        val KEY_OVERLAY_SIZE = intPreferencesKey("overlay_size_scale")
-        val KEY_OVERLAY_ANIM = stringPreferencesKey("overlay_anim_style")
-        val KEY_OVERLAY_ANIM_MS = intPreferencesKey("overlay_anim_speed_ms")
-        val KEY_KEEP_ALIVE = booleanPreferencesKey("keep_alive")
-        val KEY_NOTIFY_ENABLED = booleanPreferencesKey("notifications_enabled")
-        val KEY_NOTIFY_PORT = intPreferencesKey("notification_port")
-        val KEY_NOTIFY_DURATION = intPreferencesKey("notification_default_duration")
-        val KEY_ENLARGE_TIMEOUT = intPreferencesKey("interactive_enlarge_timeout")
-        val KEY_NOTIFY_TOKEN = stringPreferencesKey("notification_token")
-        val KEY_STREAM_PLAYER = stringPreferencesKey("stream_player")
-        val KEY_MAPS_KEY = stringPreferencesKey("google_maps_key")
-        val KEY_MAP_STYLE = stringPreferencesKey("map_style")
-        val KEY_MAP_TRAFFIC = booleanPreferencesKey("map_traffic")
-        val KEY_MAP_PROVIDER = stringPreferencesKey("map_provider")
-        /** OpenStreetMap's light/dark (the field is `mapOsmDark`; the key predates the rename). */
-        val KEY_MAP_DARK = booleanPreferencesKey("map_dark")
-        val KEY_ANNOUNCE_ENABLED = booleanPreferencesKey("announce_enabled")
-        val KEY_ANNOUNCE_VOLUME = intPreferencesKey("announce_volume")
-        val KEY_ANNOUNCE_DUCK = stringPreferencesKey("announce_duck_mode")
-        val KEY_ANNOUNCE_LANG = stringPreferencesKey("announce_language")
-        val KEY_ANNOUNCE_SPEAK_MODE = stringPreferencesKey("announce_speak_mode")
-        val KEY_ANNOUNCE_SOUND_REPEAT = stringPreferencesKey("announce_sound_repeat")
-        val KEY_ANNOUNCE_SPEAK_REPEAT = stringPreferencesKey("announce_speak_repeat")
-        val KEY_ANNOUNCE_REPEAT_GAP = intPreferencesKey("announce_repeat_gap")
-        val KEY_COLLECT_LOGS = booleanPreferencesKey("collect_logs")
-        val KEY_PERSIST_LOGS = booleanPreferencesKey("persist_logs")
-        val KEY_DETAILED_LOGS_UNTIL = longPreferencesKey("detailed_logs_until")
-        val KEY_LOCAL_CAMERAS = stringPreferencesKey("local_cameras")
-        val KEY_MAP_CARDS = stringPreferencesKey("map_cards")
-        val KEY_FIXED_PILLS = stringPreferencesKey("fixed_pills")
-        val KEY_NOTIFICATIONS = stringPreferencesKey("persistent_notifications")
-        val KEY_DIM_LEVEL = intPreferencesKey("dim_level")
-        val KEY_CLOCK_ON = booleanPreferencesKey("clock_enabled")
-        val KEY_CLOCK_CORNER = stringPreferencesKey("clock_corner")
-        val KEY_CLOCK_COLOR = intPreferencesKey("clock_color")
-        val KEY_CLOCK_SECONDS = booleanPreferencesKey("clock_seconds")
-        val KEY_CLOCK_24H = booleanPreferencesKey("clock_24h")
-        val KEY_CLOCK_SIZE = intPreferencesKey("clock_size")
-    }
 }
