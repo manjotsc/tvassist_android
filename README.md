@@ -142,6 +142,42 @@ itself after a few idle seconds (adjustable).
 - **Per entity** (*Home → Customize*): a custom name, any icon from the Home Assistant set, and
   what a press, long press and double press do.
 
+#### From the home screen
+
+No spare button on your remote, such as an HDMI-CEC remote that only passes the D-pad, OK, Back
+and Home? Turn on *Settings → Triggers & keys → Launcher channel*. TV Assist then adds a
+**TV Assist** row to the home screen with one card, *Open sidebar*.
+
+- **Stock Android TV home screen:** the row appears by itself.
+- **Projectivy Launcher:** turn the TV Assist channel on under *Edit channels*. The card is
+  transparent, like the Projectivy Icon Pack's icons, so Projectivy draws a coloured box behind
+  it. For the clean look (these two settings need Projectivy Premium):
+  - *Appearance → Cards → Background color → Opacity* to 0 removes the box.
+  - *Appearance → Cards → Focused card → Glow color* set to white at about 40% opacity gives the
+    selected card a frosted highlight.
+
+#### From Home Assistant, a launcher or a key mapper
+
+Each of these can open, close or toggle the sidebar (TV Assist 1.1.9 or later):
+
+- **Home Assistant action** (TV Assist integration 1.1.2 or later), for a dashboard button or an
+  automation:
+
+  ```yaml
+  action: tv_assist.sidebar
+  data:
+    target: living_room_tv   # or pick the TV with device_id
+    action: open             # open, close or toggle (the default)
+  ```
+
+- **HTTP**, on the same server and token as notifications (see below):
+  `POST http://<tv-ip>:8455/sidebar?action=open`, with `open`, `close` or `toggle` (the default).
+- **Android intent**, for launchers and key-mapper apps such as Projectivy's custom buttons or
+  tvQuickActions. TV Assist exports `com.tvassist/.overlay.SidebarActivity`, which accepts
+  `com.tvassist.action.TOGGLE_SIDEBAR` (launching it with no action also toggles),
+  `com.tvassist.action.OPEN_SIDEBAR` and `com.tvassist.action.CLOSE_SIDEBAR`. To try it from a
+  computer: `adb shell am start -a com.tvassist.action.TOGGLE_SIDEBAR`.
+
 ### Control cards
 
 Hold **OK** on a tile, or on the Home list, to open its full control card.
@@ -229,6 +265,7 @@ plays even when another app holds the TV's decoder; see [Cameras](#cameras).
 | `POST /speak` | Speaks a message aloud |
 | `POST /play` | Plays a sound from a URL |
 | `POST /set/overlay` | Changes overlay settings |
+| `POST /sidebar` | Opens, closes or toggles the control sidebar (`?action=open`, `close` or `toggle`) |
 
 </details>
 
@@ -279,7 +316,7 @@ the notification token, encrypted with a passphrase you choose.
 | Connection | Home Assistant URL and token, phone setup |
 | Permissions | Display over other apps, key capture, microphone |
 | Security | Tokens and keys, HA certificate checking |
-| Triggers & keys | The sidebar button, the Assist mic key, the Assist pipeline |
+| Triggers & keys | The sidebar button, the launcher channel, the Assist mic key, the Assist pipeline |
 | Appearance & timing | Theme, position, style, auto-close |
 | Notifications | The notification server, its port and token |
 | Audio & announcements | Speech and sound volume, ducking, language |
