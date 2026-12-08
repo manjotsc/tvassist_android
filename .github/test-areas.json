@@ -47,7 +47,12 @@
     {
       "area": "Notifications",
       "slug": "notifications",
-      "classes": ["NotificationServerTest", "NotificationStoreTimingTest", "TtsUrlTest", "NotificationVideoChoiceTest", "SidebarCommandTest", "LauncherChannelTest"]
+      "classes": ["NotificationServerTest", "NotificationStoreTimingTest", "TtsUrlTest", "NotificationVideoChoiceTest", "SidebarCommandTest"]
+    },
+    {
+      "area": "Launcher channel",
+      "slug": "launcher",
+      "classes": ["LauncherChannelTest"]
     },
     {
       "area": "Cameras & video",
