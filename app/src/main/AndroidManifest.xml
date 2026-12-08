@@ -28,6 +28,15 @@
 
     <!-- Restart the keep-alive service after a reboot. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- The launcher channel (issue #9, LauncherChannel). A normal permission, granted at install;
+         the TV provider refuses even an app's own preview channel without it. -->
+    <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA" />
+    <!-- Lets LauncherChannel see the TV provider at all. Since Android 11 another app's provider is
+         invisible unless declared here; the emulator's happens to be visible regardless, and a TV
+         where it is not would report "no channel support" while having it. -->
+    <queries>
+        <provider android:authorities="android.media.tv" />
+    </queries>
 
     <!-- Android TV: leanback required, touchscreen not required -->
     <uses-feature
