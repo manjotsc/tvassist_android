@@ -183,6 +183,39 @@ internal fun TriggersPage(viewModel: ConnectionViewModel, onBack: () -> Unit) {
             )
         }
 
+        Spacer(Modifier.height(22.dp))
+        // Issue #9: a remote with no spare key (HDMI-CEC passes only D-pad, OK, Back and Home)
+        // still reaches a launcher row, so the row is the trigger.
+        val channelSupported = remember {
+            com.tvassist.data.launcher.LauncherChannel.isSupported(micContext)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Launcher channel", fontSize = 16.sp, color = Color.White)
+                Text(
+                    if (channelSupported) {
+                        "Adds a TV Assist row to the home screen with a card that opens the " +
+                            "sidebar — for remotes with no spare button. In Projectivy, turn the " +
+                            "TV Assist channel on in its channel settings; the stock home screen " +
+                            "shows it by itself. The card is transparent, so Projectivy draws a " +
+                            "coloured box behind it. With Projectivy Premium, set Appearance → " +
+                            "Cards → Background color → Opacity to 0 to remove the box, and " +
+                            "Focused card → Glow color to white at about 40% opacity for a " +
+                            "frosted highlight when it is selected."
+                    } else {
+                        "This TV has no channel support, so there is nothing to add a row to."
+                    },
+                    color = Color(0xFF999999), fontSize = 13.sp,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            ChipButton(
+                if (settings.launcherChannel) "On" else "Off",
+                selected = settings.launcherChannel,
+                onClick = { viewModel.setLauncherChannel(!settings.launcherChannel) },
+            )
+        }
+
         Spacer(Modifier.height(26.dp))
         Text("Assist microphone", fontSize = 18.sp, color = Color.White)
         Spacer(Modifier.height(6.dp))
