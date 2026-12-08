@@ -114,6 +114,24 @@ class TvAssistApp : Application() {
         }
     }
 
+    /**
+     * Keeps the launcher channel (issue #9) in step with its setting — on the toggle, on a backup
+     * restore, and once per process start, which repairs a channel the launcher or a data clear
+     * removed. Off-to-off is a single query of our own rows.
+     */
+    private fun startLauncherChannel() {
+        appScope.launch {
+            settingsStore.settings
+                .map { it.launcherChannel }
+                .distinctUntilChanged()
+                .collect { on ->
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.tvassist.data.launcher.LauncherChannel.sync(this@TvAssistApp, on)
+                    }
+                }
+        }
+    }
+
     private data class LogConfig(
         val collect: Boolean,
         val persist: Boolean,
@@ -131,5 +149,6 @@ class TvAssistApp : Application() {
         super.onCreate()
         instance = this
         startLogs()
+        startLauncherChannel()
     }
 }
