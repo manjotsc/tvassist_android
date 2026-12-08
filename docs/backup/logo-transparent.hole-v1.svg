@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 100 100" role="img" aria-label="TV Assist">
+  <!-- Transparent version of the TVAssist toggle: no tile, the knob is a hole rather than a
+       painted circle, so it sits cleanly on any background. The tiled original is logo.svg
+       (same mark as app/src/main/res/drawable/ic_brand_logo.xml). -->
+  <defs>
+    <linearGradient id="g" x1="4" y1="27" x2="96" y2="73" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5FD8FF"/>
+      <stop offset="1" stop-color="#0E9AD6"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#g)" fill-rule="evenodd"
+        d="M27,27 H73 A23,23 0 0 1 73,73 H27 A23,23 0 0 1 27,27 Z
+           M54.6,50 A18.4,18.4 0 1 0 91.4,50 A18.4,18.4 0 1 0 54.6,50 Z"/>
+</svg>
