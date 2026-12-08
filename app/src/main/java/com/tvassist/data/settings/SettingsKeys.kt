@@ -64,6 +64,7 @@ internal val KEY_TRIGGER = intPreferencesKey("trigger_key_code")
 internal val KEY_MIC = intPreferencesKey("mic_key_code")
 internal val KEY_VOLUME_HOLD_FIX = booleanPreferencesKey("volume_hold_fix")
 internal val KEY_VOLUME_HOLD_FIX_SECONDS = intPreferencesKey("volume_hold_fix_seconds")
+internal val KEY_LAUNCHER_CHANNEL = booleanPreferencesKey("launcher_channel")
 
 internal val KEY_ASSIST_MIC = stringPreferencesKey("assist_mic_id")
 internal val KEY_ASSIST_PIPELINE = stringPreferencesKey("assist_pipeline_id")
