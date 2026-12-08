@@ -46,6 +46,12 @@ data class Settings(
     /** How long that pause lasts after the last volume change. */
     val volumeHoldFixSeconds: Int = DEFAULT_VOLUME_HOLD_FIX_SECONDS,
     /**
+     * Publish a "TV Assist" channel on the launcher whose card opens the sidebar (issue #9). Off by
+     * default: on the stock home screen it adds a row the user did not ask for. See
+     * [com.tvassist.data.launcher.LauncherChannel].
+     */
+    val launcherChannel: Boolean = false,
+    /**
      * Which microphone Assist listens with: blank = auto, "recognizer" = the TV's own recogniser
      * (the only route to a remote's mic), or a "dev:<type>:<name>" audio input. See
      * [com.tvassist.data.assist.listMicChoices].
