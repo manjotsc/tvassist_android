@@ -522,6 +522,10 @@ class ConnectionViewModel(
         viewModelScope.launch { settingsStore.setVolumeHoldFixSeconds(seconds) }
     }
 
+    fun setLauncherChannel(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setLauncherChannel(enabled) }
+    }
+
 
 
     fun setAssistMicId(micKey: String) {
