@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 100 100" role="img" aria-label="TV Assist">
+  <!-- Transparent version of the TVAssist toggle: no tile, transparent only outside the mark, like
+       the Projectivy Icon Pack's logos — the knob is solid white, so a launcher's card colour never
+       shows through it. The tiled original is logo.svg; the earlier see-through-knob version is
+       backup/logo-transparent.hole-v1.svg. -->
+  <defs>
+    <linearGradient id="g" x1="4" y1="27" x2="96" y2="73" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5FD8FF"/>
+      <stop offset="1" stop-color="#0E9AD6"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#g)" d="M27,27 H73 A23,23 0 0 1 73,73 H27 A23,23 0 0 1 27,27 Z"/>
+  <circle cx="73" cy="50" r="18.4" fill="#FFFFFF"/>
+</svg>
