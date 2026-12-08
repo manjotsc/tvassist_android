@@ -64,6 +64,7 @@ class SettingsStore(private val context: Context) {
                 micKeyCode = prefs[KEY_MIC] ?: 0,
                 volumeHoldFix = prefs[KEY_VOLUME_HOLD_FIX] ?: false,
                 volumeHoldFixSeconds = prefs[KEY_VOLUME_HOLD_FIX_SECONDS] ?: DEFAULT_VOLUME_HOLD_FIX_SECONDS,
+                launcherChannel = prefs[KEY_LAUNCHER_CHANNEL] ?: false,
 
                 assistMicId = prefs[KEY_ASSIST_MIC] ?: "",
                 assistPipelineId = prefs[KEY_ASSIST_PIPELINE] ?: "",
@@ -339,6 +340,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setVolumeHoldFixSeconds(seconds: Int) {
         context.dataStore.edit { prefs -> prefs[KEY_VOLUME_HOLD_FIX_SECONDS] = seconds }
+    }
+
+    suspend fun setLauncherChannel(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[KEY_LAUNCHER_CHANNEL] = enabled }
     }
 
 
@@ -637,6 +642,7 @@ class SettingsStore(private val context: Context) {
             overlayLayout = s.overlayLayout, entityOverrides = s.entityOverrides,
             triggerKeyCode = s.triggerKeyCode, micKeyCode = s.micKeyCode,
             volumeHoldFix = s.volumeHoldFix, volumeHoldFixSeconds = s.volumeHoldFixSeconds,
+            launcherChannel = s.launcherChannel,
             assistMicId = s.assistMicId,
             assistPipelineId = s.assistPipelineId,
             autoCloseSeconds = s.autoCloseSeconds,
@@ -729,6 +735,7 @@ class SettingsStore(private val context: Context) {
                 prefs[KEY_MIC] = backup.micKeyCode
                 prefs[KEY_VOLUME_HOLD_FIX] = backup.volumeHoldFix
                 prefs[KEY_VOLUME_HOLD_FIX_SECONDS] = backup.volumeHoldFixSeconds
+                prefs[KEY_LAUNCHER_CHANNEL] = backup.launcherChannel
 
                 prefs[KEY_ASSIST_MIC] = backup.assistMicId
                 prefs[KEY_ASSIST_PIPELINE] = backup.assistPipelineId
