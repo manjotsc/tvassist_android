@@ -18,6 +18,7 @@ data class SettingsBackup(
     val micKeyCode: Int = 0,
     val volumeHoldFix: Boolean = false,
     val volumeHoldFixSeconds: Int = DEFAULT_VOLUME_HOLD_FIX_SECONDS,
+    val launcherChannel: Boolean = false,
     val assistMicId: String = "",
     val assistPipelineId: String = "",
     val autoCloseSeconds: Int = DEFAULT_AUTO_CLOSE_SECONDS,
