@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The toggle mark with no tile: docs/logo-transparent.svg as a drawable. Transparent only outside
+     the mark, like the Projectivy Icon Pack's logos; the knob is solid white so a launcher's card
+     colour never shows through it. Used for the launcher channel's logo (LauncherChannel); the
+     tiled ic_brand_logo is still the app's own mark. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="100dp"
+    android:height="100dp"
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+    <path android:pathData="M27,27 H73 A23,23 0 0 1 73,73 H27 A23,23 0 0 1 27,27 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="4" android:startY="27"
+                android:endX="96" android:endY="73">
+                <item android:offset="0" android:color="#FF5FD8FF" />
+                <item android:offset="1" android:color="#FF0E9AD6" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M54.6,50 A18.4,18.4 0 1 0 91.4,50 A18.4,18.4 0 1 0 54.6,50 Z" />
+</vector>
