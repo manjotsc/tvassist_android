@@ -22,8 +22,8 @@ android {
         applicationId = "com.tvassist"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.1.9"
+        versionCode = 12
+        versionName = "1.1.10"
         // Only package ARM native libs (drop x86/x86_64 — emulator-only) so the universal APK
         // stays as small as possible while still covering 32-bit + 64-bit Android TV devices.
         ndk {
@@ -86,6 +86,14 @@ android {
             // android.util.Log throws "not mocked" in pure-JVM tests otherwise, which makes any
             // logging code path untestable — including InsecureTls's reject branches.
             isReturnDefaultValues = true
+            // Some tests read source files straight off disk (the manifest, the launcher channel's
+            // card art). Gradle cannot see that, so without these inputs a change to only those
+            // files leaves the test task UP-TO-DATE and the checks never run locally.
+            all { test ->
+                test.inputs.file("src/main/AndroidManifest.xml").withPathSensitivity(PathSensitivity.RELATIVE)
+                test.inputs.dir("src/main/res/drawable").withPathSensitivity(PathSensitivity.RELATIVE)
+                test.inputs.dir("src/main/res/drawable-nodpi").withPathSensitivity(PathSensitivity.RELATIVE)
+            }
         }
     }
 
