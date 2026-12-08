@@ -7,7 +7,7 @@
     "fails CI otherwise, so a new test can never silently stop running. A helper class that is not a",
     "test (a shared fixture) goes in 'helpers'."
   ],
-  "helpers": [],
+  "helpers": ["Png"],
   "areas": [
     {
       "area": "Cards",
@@ -47,7 +47,7 @@
     {
       "area": "Notifications",
       "slug": "notifications",
-      "classes": ["NotificationServerTest", "NotificationStoreTimingTest", "TtsUrlTest", "NotificationVideoChoiceTest", "SidebarCommandTest"]
+      "classes": ["NotificationServerTest", "NotificationStoreTimingTest", "TtsUrlTest", "NotificationVideoChoiceTest", "SidebarCommandTest", "LauncherChannelTest"]
     },
     {
       "area": "Cameras & video",
